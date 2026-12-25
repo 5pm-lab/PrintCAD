@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrintCAD | はじめてのケース</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f4;color:#143635;font:16px/1.85 "Yu Gothic UI",Meiryo,sans-serif}main{max-width:900px;margin:auto;padding:4vw}header,section{padding:clamp(18px,4vw,36px);margin-bottom:18px;background:white;border-radius:18px}header{background:#104e4b;color:white;display:flex;align-items:center;flex-wrap:wrap;gap:1rem}header div{flex:1;min-width:235px}svg{max-width:100%;width:240px}small{color:#afe4ce;letter-spacing:.11em}h1,h2{margin:0 0 12px;line-height:1.45}h1{font-size:clamp(24px,4vw,34px)}h2{font-size:21px}ol{padding-left:1.4em}li{margin:.5em 0}b,a{color:#006c60}code{overflow-wrap:anywhere;background:#eef4f2;padding:3px}summary{font-weight:bold;cursor:pointer}blockquote{border-left:4px solid #2c917e;padding:10px 20px;margin:12px 0;background:#f1f8f5}p:last-child{margin-bottom:0}
+</style><main>
+<header><div><small>PRINTCAD　/　0.9.2　·　WINDOWS</small><h1>小さな箱を作ってみよう</h1>Windows版 FreeCAD 1.0.2・1.1.0 対象の評価版です。まずはAIなしで試せます。</div>
+<svg viewBox="0 0 240 160" role="img" aria-label="ケースと蓋の模式図"><g stroke="#ccefe4" stroke-width="2" stroke-linejoin="round"><path fill="#268578" d="M14 68L83 31l88 38-68 39Z"/><path fill="#104e4b" d="M29 68l54-28 72 30-53 29Z"/><path fill="#52ad98" d="M14 68l89 40v39l-89-40Z"/><path fill="#23766b" d="M103 108l68-39v39l-68 39Z"/><path fill="#e8b674" d="M90 31L142 5l84 35-51 29Z"/><path fill="#ad7950" d="M90 31l85 38 51-29v7l-51 30-85-39Z"/></g></svg></header>
+<section><h2>01　FreeCADに追加する</h2>
+<ol><li>ZIPを右クリックし「すべて展開」。FreeCADで「マクロ」→「マクロ…」を開きます。</li>
+<li>ユーザーマクロの場所を展開先に変更し、<b>Install-PrintCAD.FCMacro</b> を選んで実行します。以前の場所はメモしておき、実行後に戻せます。確認画面で導入先を確認してください。</li>
+<li>FreeCADを再起動し、ワークベンチの一覧で <b>PrintCAD</b> を選び、新しい文書を開きます。</li></ol>
+<details><summary>マクロを使わない方法・削除方法</summary><p>Windowsのエクスプローラーに <code>%APPDATA%\FreeCAD</code> と入力。FreeCADを閉じて、Mod 内に展開済みの PrintCAD フォルダをコピーします。Mod がなければ作成してください。旧版があれば先にModの外へ退避します。削除するときもModから出して再起動します。保存場所の確認方法はREADME.mdにあります。</p></details></section>
+<section><h2>画面の見かた</h2><p>初期表示は初級です。「便利」の一番下で標準・上級にも切り替えられます。メニューにない操作も検索できます。</p><p>上の案内は選択した面や辺に合わせて変わります。作成・加工・配置・印刷・便利から選ぶか、「箱」「コピー」などで検索できます。Escで検索を解除します。失敗したときは左下の「戻す」が使えます。</p><p>右側のAI相談は小さな画面では閉じています。「AI 相談」で開閉できます。提案は「確定」や「一括実行」を押すまで反映されません。</p></section><section><h2>02　ケースを作って、幅を変える</h2>
+<ol><li>右側の「ケースと蓋 を開く」で初期値のまま確定します。蓋は裏返して印刷できる向きです。</li>
+<li>ケースをクリックして左の<b>「標準編集」</b>を押します。標準のPart画面で「ケース寸法」が選ばれます。</li>
+<li>データ欄の PrintCAD グループで <b>Outer X（OuterX）を80から90 mm</b> に変えます。ケースと蓋の両方が広がります。本体と蓋は4 mm間隔で並びます。旧モデルで重なったら両方を選び「印刷」→「2部品を再配置」を使います。</li>
+<li>名前を付けて <b>FCStd</b> で保存。PrintCADに戻って完成品を選び「印刷」→「干渉チェック」を確認してからSTLを出力します。印刷前にスライサーで確認してください。</li></ol>
+<p>練習用の <a href="Case-Trainer.FCStd">Case-Trainer.FCStd</a> をFreeCADの「開く」で読み込んでも試せます。標準画面からはツリーの「ケース寸法」を選びます。</p></section>
+<section><h2>03　AIに作ってもらう</h2>
+<p>右上の「アシスト」で新しい文書を開き、「四隅に穴のあるプレートを作る」を押してください。内容を確認してから「AIに送信」。確認画面を読み「この内容で送信」を選びます。右側が見えない場合は左下の「AI 相談」で開きます。</p>
+<blockquote>幅80、奥行50、高さ5 mmの板を作って。四隅を半径3 mmで丸めて、各端から8 mmに直径3.4 mmの穴を4つあけて。</blockquote><p>操作案の寸法を確認し、<b>プレビュー → 確定</b>で反映します。確定直後の Ctrl+Z で全工程を戻せます。自動設計モードなら「一括実行」も選べます。方法だけを知りたいときは「相談」に切り替えましょう。</p>
+<p>送信にはログイン済みの <a href="https://developers.openai.com/codex/cli/">Codex CLI</a> が必要です。Windows版の実行ファイル codex.exe を用意し、初回はターミナルで <code>codex login</code> を実行してください。未導入の場合は「質問をコピー」で好きなAIに貼り付けられます。</p>
+<p>送信先はCodexです。質問・最大3件の履歴と、チェックした場合は立体の寸法・体積・加工履歴などの分析結果も送ります。文書を切り替えると入力・会話・提案が消去されます。過去に共有した寸法を外すには履歴消去を押してください。利用枠を消費します。AIの提案は必ず寸法と位置を確認してください。</p></section>
+<section><h2>04　写真やイラストを立体化</h2>
+<p>左の検索欄で「輪郭」を探します。白い背景に黒い形がある画像を選択し、黒い部分が残るよう明るさを調整します。幅と厚さを指定すると標準のスケッチと立体ができます。写真の明暗を高さにする場合は「写真の浮き彫り」です。</p></section>
+<section><h2>05　大きな部品を印刷する</h2>
+<p>「自動分割」で分割方法と上限を指定します。例えば300 mmの棒なら175 mmを上限にすると2分割です。「分割STL出力」で個別に保存します。接合部のすき間は小さな試し刷りで確認してください。「肉厚チェック」は部分測定で、すべての薄い箇所を検出できるわけではありません。</p></section>
+<section><h2>06　迷ったときは</h2><p>「例文集」で数値を入力すると質問文ができます。「モデル分析」で共有内容を確認し、「次の加工」で設計案を相談できます。失敗したらAI相談の「修正」を押し、内容を確認してから送信します。前の状態を残したいときは「別版を保存」、加工をやり直すときは「操作履歴」を使います。</p></section>
+<section><h2>07　更新を戻すには</h2><p>FreeCADを終了してMod内のPrintCADを別の場所へ退避し、導入時に表示された旧版フォルダをModの下にコピーしてPrintCADに改名します。詳しい手順はREADME.mdをご覧ください。</p></section></main></html>
+
+
+

@@ -1,0 +1,165 @@
+"""Axis-aligned division, loose alignment keys and sampled print diagnostics."""
+import math
+from itertools import product
+import Part
+from printcad_core import V,combine
+from printcad_plan import valid
+import FreeCAD as App
+
+
+def inspect_walls(shape,limit):
+    # Intersect short inward rays with the actual material, including cavities.
+    warnings=[]
+    checked=0
+    faces=shape.Faces
+    if len(faces)>240:
+        raise ValueError("面数が240を超えています。部品ごとに確認してください。")
+    for i,face in enumerate(faces,1):
+        a,b,c,d=face.ParameterRange
+        best=limit
+        for fu,fv in product((.5,.18,.82),repeat=2):
+            u,v=a+(b-a)*fu,c+(d-c)*fv
+            p=face.valueAt(u,v)
+            if not face.isInside(p,1e-6,False):
+                continue
+            n=face.normalAt(u,v)
+            start=p-n*.0001
+            line=Part.makeLine(start,p-n*(limit+.01))
+            hits=line.common(shape).Edges
+            for edge in hits:
+                if any((w.Point-start).Length<.0002 for w in edge.Vertexes):
+                    checked+=1
+                    best=min(best,edge.Length+.0001)
+                    break
+        if best<limit-1e-4:
+            warnings.append((i,best))
+    if not checked:
+        raise ValueError("測定点が得られませんでした。")
+    return checked,warnings
+
+
+def block(doc,base,size,label):
+    o=doc.addObject("Part::Box","Region")
+    o.Label=label
+    o.Length,o.Width,o.Height=size
+    o.Placement=App.Placement(V(*base),App.Rotation())
+    return o
+
+
+def key(doc,point,axis,diam,length,square):
+    if square:
+        base=[x-diam/2 for x in point]
+        base[axis]=point[axis]-length/2
+        size=[diam]*3
+        size[axis]=length
+        return block(doc,base,size,"角ダボ")
+    obj=doc.addObject("Part::Cylinder","Pin")
+    obj.Radius=diam/2
+    obj.Height=length
+    direction=V(*(1 if k==axis else 0 for k in range(3)))
+    obj.Placement=App.Placement(V(*point)-direction*(length/2),App.Rotation(V(0,0,1),direction))
+    return obj
+
+
+def join(doc,left,right,axis,limits,diam,depth,clearance,kind):
+    # Find two positions where the complete socket and a surrounding wall fit.
+    axes=[i for i in range(3) if i!=axis]
+    axes.sort(key=lambda i:limits[i][1]-limits[i][0],reverse=True)
+    width=diam+2*clearance
+    margin=width/2+1
+    sizes=[hi-lo for lo,hi in limits]
+    if min(sizes[i] for i in axes)<2*margin or sizes[axis]<depth+1:
+        raise ValueError("接合部に肉厚が足りません。小さな径・深さか、分割のみを選択してください。")
+    pins=[]
+    used=[]
+    for f,g in product((.25,.75,.5,.1,.9),(.5,.25,.75,.1,.9)):
+        pos=[hi for lo,hi in limits]
+        for i,ratio in zip(axes,(f,g)):
+            lo,hi=limits[i]
+            pos[i]=min(hi-margin,max(lo+margin,lo+ratio*(hi-lo)))
+        if any((V(*pos)-q).Length<width+2 for q in used):
+            continue
+        probes=[]
+        for side,obj in enumerate((left,right)):
+            size=[2*margin]*3
+            size[axis]=depth+1
+            start=[x-margin for x in pos]
+            start[axis]=pos[axis]-(0 if side else depth+1)
+            probe=Part.makeBox(*size,V(*start))
+            if probe.cut(obj.Shape).Volume>1e-5:
+                break
+            probes.append(probe)
+        if len(probes)!=2:
+            continue
+        used.append(V(*pos))
+        halves=[]
+        for sign,obj in ((-1,left),(1,right)):
+            mid=pos[:]
+            mid[axis]+=sign*(depth-.2)/2
+            tool=key(doc,mid,axis,width,depth+.2,kind==2)
+            tool.Label="接合穴"
+            doc.recompute()
+            halves.append(combine(obj,tool,True))
+        left,right=halves
+        doc.recompute()
+        if kind!=3:
+            pin=key(doc,pos,axis,diam,depth*2-.4,kind==2)
+            pin.Label="別体ダボ"
+            pins.append(pin)
+        if len(used)==2:
+            break
+    if not used:
+        raise ValueError("接合穴の入る位置がありません。径を小さくするか、分割のみを選択してください。")
+    return left,right,pins
+
+
+def split(a,limit=175,kind=0,diam=4,depth=5,gap=.2):
+    if not 10<=limit<=180 or kind not in (0,1,2,3) or diam<1 or depth<1 or gap<0:
+        raise ValueError("分割寸法を確認してください。")
+    doc=a.Document
+    b=a.Shape.BoundBox
+    origin=[b.XMin,b.YMin,b.ZMin]
+    lengths=[b.XLength,b.YLength,b.ZLength]
+    counts=[max(1,math.ceil((v-1e-5)/limit)) for v in lengths]
+    if math.prod(counts)==1:
+        raise ValueError("指定した上限内です。分割したい場合は上限を下げてください。")
+    if math.prod(counts)>32:
+        raise ValueError("分割数が32を超えます。上限を大きくしてください。")
+    step=[v/n for v,n in zip(lengths,counts)]
+    chunks={}
+    for idx in product(*(range(n) for n in counts)):
+        lo=[x+i*s for x,i,s in zip(origin,idx,step)]
+        mask=block(doc,lo,step,"切り出し範囲")
+        doc.recompute()
+        if a.Shape.common(mask.Shape).Volume<1e-6:
+            doc.removeObject(mask.Name)
+            continue
+        obj=doc.addObject("Part::Common","Segment")
+        obj.Base,obj.Tool=a,mask
+        a.Visibility=mask.Visibility=False
+        chunks[idx]=obj
+    doc.recompute()
+    if len(chunks)<2:
+        raise ValueError("分割位置を見直してください。")
+    pins=[]
+    if kind:
+        for idx in chunks:
+            for axis in range(3):
+                other=list(idx)
+                other[axis]+=1
+                other=tuple(other)
+                if other not in chunks:
+                    continue
+                limits=[(x+i*s,x+(i+1)*s) for x,i,s in zip(origin,idx,step)]
+                left,right,new=join(doc,chunks[idx],chunks[other],axis,limits,diam,depth,gap,kind)
+                chunks[idx],chunks[other]=left,right
+                pins.extend(new)
+    doc.recompute()
+    for i,o in enumerate(chunks.values(),1):
+        o.Label=f"分割部品 {i:02}"
+    for obj in list(chunks.values())+pins:
+        valid(obj)
+        bb=obj.Shape.BoundBox
+        if max(bb.XLength,bb.YLength,bb.ZLength)>limit+.001:
+            raise ValueError("接合部を含めると上限を超えます。")
+    return list(chunks.values()),pins

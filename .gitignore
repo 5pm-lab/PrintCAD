@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.FCBak
+qa/
+PrintCAD-v*.zip
+*.log
+.env
+.env.*
