@@ -16,13 +16,15 @@ def pump():
         time.sleep(.05)
 def shot(name):
     pump()
-    print(name,w.size(),p.size(),p.minimumSizeHint(),p.minimumWidth(),p.guide.isVisible(),flush=True)
+    print(name,w.size(),p.size(),p.minimumSizeHint(),p.minimumWidth(),flush=True)
     if name=="start": print([(x.objectName(),x.windowTitle()) for x in w.findChildren(ui.Q.QDockWidget) if x.isVisible()],flush=True)
     assert w.grab().save("qa/"+name+".png")
 os.makedirs("qa",exist_ok=True)
 pump()
+mdi=w.findChild(ui.Q.QMdiArea)
+mdi.setActiveSubWindow(next(s for s in mdi.subWindowList() if s.widget().inherits("Gui::View3DInventor")))
 shot("start")
-assert p.width()<=352 and p.height()>650 and p.guide.isVisible()
+assert p.width()<=352 and p.height()>650
 assert p.grab().save("qa/tools.png")
 p.search.setText("コピー")
 assert not p.buttons["複製"].isHidden()
@@ -32,20 +34,50 @@ d.recompute()
 view=Gui.activeDocument().activeView()
 view.viewAxonometric()
 view.fitAll()
+assert p.gridBox.isVisible()
+def grid_height():
+    view.fitAll()
+    return view.getCamera()
+p.check.setChecked(False)
+assert p.root is None
+original=grid_height()
+for mm in ui.GRID_STEPS:
+    p.gridBox.setCurrentIndex(p.gridBox.findData(mm))
+    assert p.root and p.check.isChecked() and p.gridStep==mm
+    assert grid_height()==original, (mm,original,view.getCamera())
+p.gridBox.setCurrentIndex(p.gridBox.findData(10))
+p.highlight.setChecked(False)
+assert ui.prefs.GetBool("GridHighlight",True)==False
+p.highlight.setChecked(True)
+assert ui.prefs.GetInt("GridStep")==10
+print("grid spacing, visibility, highlight and fit PASS",flush=True)
+from unittest.mock import patch
+import tempfile
+large=d.addObject("Part::Box","LargeGridTest")
+large.Length=310
+large.Placement=App.Placement(App.Vector(-75,220,0),App.Rotation())
+d.recompute()
+Gui.Selection.addSelection(large)
+p.refresh()
+assert "範囲外" not in p.selectionTitle.toolTip()
+with tempfile.TemporaryDirectory() as folder:
+    dest=os.path.join(folder,"large.stl")
+    with patch.object(ui.Q.QFileDialog,"getSaveFileName",return_value=(dest,"")), \
+            patch.object(ui.Q.QMessageBox,"question") as warning:
+        p.run("STL出力")
+        assert not warning.called and os.path.getsize(dest)>80
+Gui.Selection.clearSelection()
+d.removeObject(large.Name)
+d.recompute()
+p.refresh()
+view.fitAll()
+print("oversize STL outside reference area PASS",flush=True)
 Gui.Selection.addSelection(a,"Face1")
 shot("face")
 p.switch("加工")
-p.guide.propose('{"steps":[["四角柱",80,50,5],["四隅角丸",3],["四隅穴",3.4,8,8]]}')
-shot("plan")
-assert p.guide.grab().save("qa/guide.png")
-p.guide.reset()
 w.resize(1120,700)
 shot("small")
-assert not p.guide.isVisible() and p.height()>510 and p.width()<360
-p.toggle.click()
-pump()
-assert p.guide.isVisible()
-p.toggle.click()
+assert p.height()>510 and p.width()<360
 Gui.Selection.clearSelection()
 p.search.setText("穴")
 shot("query")

@@ -1,5 +1,4 @@
 import os
-import subprocess
 import tempfile
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -9,68 +8,163 @@ except ImportError:
     from PySide2 import QtCore as C, QtWidgets as Q
 import printcad_tools as T
 import printcad_review as Review
+import printcad_finish as Finish
 import printcad_design as D
 import printcad_print as Print
 import printcad_image as ImageTools
 import printcad_view as ViewTools
 import printcad_templates as Templates
-from printcad_plan import valid
-from printcad_chat import Assistant
+from printcad_core import valid
 from pivy import coin
 import printcad_core as M
+import printcad_edit as Edit
+import printcad_holes as Holes
 
 panel = None
 V = App.Vector
 labels = {"Length":"横幅","Width":"奥行","Height":"高さ","Radius":"直径"}
 
-def bed():
-    root = coin.SoSeparator()
-    pick = coin.SoPickStyle()
-    pick.style = coin.SoPickStyle.UNPICKABLE
+GRID_STEPS=(1,2,5,10,20,50,100)
+
+def grid_fade(camera):
+    # Evaluate with Coin's camera on every frame, not the panel's 250 ms poll.
+    rotation=coin.SoComposeMatrix()
+    rotation.rotation.connectFrom(camera.orientation)
+    normal=coin.SoTransformVec3f()
+    normal.matrix.connectFrom(rotation.matrix)
+    normal.vector.setValue(0,0,1)
+    fade=coin.SoCalculator()
+    fade.A.connectFrom(normal.direction)
+    fade.expression.setValue("ta=fabs(A[2])*5; tb=ta>1?1:ta; oa=1-tb*tb*(3-2*tb)")
+    return fade
+
+def bed(camera,step=20,highlight=True):
+    """World-aligned display lines only. Never add geometry to the document."""
+    root=coin.SoSeparator()
+    # Keep the exact projection, but don't clip the floor to the model's depth.
+    perspective=isinstance(camera,coin.SoPerspectiveCamera)
+    floor=coin.SoPerspectiveCamera() if perspective else coin.SoOrthographicCamera()
+    for field in ("position","orientation","aspectRatio","viewportMapping","focalDistance",
+                  "heightAngle" if perspective else "height"):
+        getattr(floor,field).connectFrom(getattr(camera,field))
+    floor.nearDistance=.01 if perspective else -100000
+    floor.farDistance=100000
+    root.addChild(floor)
+    depth=coin.SoDepthBuffer()
+    depth.getField("write").setValue(False)
+    root.addChild(depth)
+    blend=coin.SoTransparencyType()
+    blend.value=coin.SoTransparencyType.BLEND
+    root.addChild(blend)
+    lighting=coin.SoLightModel()
+    lighting.model=coin.SoLightModel.BASE_COLOR
+    root.addChild(lighting)
+    fade=grid_fade(camera)
+    pick=coin.SoPickStyle()
+    pick.style=coin.SoPickStyle.UNPICKABLE
     root.addChild(pick)
-    color = coin.SoBaseColor()
-    color.rgb = (0.54,0.68,0.72)
-    root.addChild(color)
-    points = coin.SoCoordinate3()
-    coords = []
-    for i in range(0,181,20):
-        coords.extend([(i,0,-0.05),(i,180,-0.05),(0,i,-0.05),(180,i,-0.05)])
-    points.point.setValues(0,len(coords),coords)
-    root.addChild(points)
-    lines = coin.SoLineSet()
-    lines.numVertices.setValues(0,20,[2]*20)
-    root.addChild(lines)
+    groups=[[],[],[],[],[]]
+    def segment(group,x,y,u,v):
+        groups[group].extend([(x,y,-.05),(u,v,-.05)])
+    w,d=M.bed_size()
+    extent=max(1000,int(max(w,d)/100+1)*100)
+    for i in range(-extent,extent+1,step):
+        major=int(i%(5*step)==0)
+        for vertical,limit,length in ((True,w,d),(False,d,w)):
+            spans=[(-extent,extent,major)]
+            if highlight and 0<=i<=limit:
+                spans=[(-extent,0,major),(length,extent,major)]
+                if 0<i<limit:
+                    spans.append((0,length,major+2))
+            for lo,hi,tone in spans:
+                if vertical:
+                    segment(tone,i,lo,i,hi)
+                else:
+                    segment(tone,lo,i,hi,i)
+    if highlight:
+        for x in (0,w):
+            segment(4,x,0,x,d)
+        for y in (0,d):
+            segment(4,0,y,w,y)
+    for coords,rgb in zip(groups,[(.83,.85,.87),(.68,.72,.76),(.55,.81,.81),(.26,.65,.67),(.02,.49,.52)]):
+        if not coords:
+            continue
+        color=coin.SoMaterial()
+        color.diffuseColor=rgb
+        color.transparency.connectFrom(fade.oa)
+        root.addChild(color)
+        if coords is groups[4]:
+            style=coin.SoDrawStyle()
+            style.lineWidth=2
+            root.addChild(style)
+        points=coin.SoCoordinate3()
+        points.point.setValues(0,len(coords),coords)
+        root.addChild(points)
+        lines=coin.SoLineSet()
+        count=len(coords)//2
+        lines.numVertices.setValues(0,count,[2]*count)
+        root.addChild(lines)
+    # This grid must be the first child so only its own bounds are discarded.
+    reset=coin.SoResetTransform()
+    reset.whatToReset=coin.SoResetTransform.BBOX
+    root.addChild(reset)
     return root
 
 
 prefs = App.ParamGet("User parameter:BaseApp/Preferences/PrintCAD")
 types = {"四角柱":"Part::Box","円柱":"Part::Cylinder","球":"Part::Sphere"}
 groups = [
-    ("基本の形","作成",["四角柱","円柱","球","ケースと蓋"]),
+    ("基本の形","作成",["四角柱","円柱","正多角柱","長円柱","球","ケースと蓋","ペイントスケッチ","部品ライブラリ"]),
     ("画像から作る","作成",["輪郭を立体化","写真の浮き彫り"]),
     ("収納・整理","作成",["仕切りトレー","積み重ね箱","工具スタンド","電池トレー"]),
     ("規格部品・DIY","作成",[k for k in Templates.TEMPLATES if k not in ("仕切りトレー","積み重ね箱","工具スタンド","電池トレー")]),
-    ("形を変える","加工",["寸法変更","面を伸縮","角丸","面取り","空洞化","文字入れ"]),
-    ("穴をあける","加工",["貫通穴","ネジ通し穴","磁石穴"]),
+    ("形を変える","加工",["加工履歴","スケッチ再編集","寸法変更","面を伸縮","角丸","面取り","空洞化","文字入れ"]),
+    ("穴をあける","加工",["貫通穴","面に穴","ネジ通し穴","磁石穴"]),
+    ("3Dプリント用","加工",["専用加工","はめ合い調整","溝・レール"]),
     ("組み合わせる","加工",["合体","くり抜き"]),
     ("動かす","配置",["移動","回転","マウスで移動","ベッドに置く"]),
     ("位置を合わせる","配置",["位置合わせ","中心を揃える","面を合わせる","スナップ"]),
     ("複製する","配置",["複製","等間隔複製","円形複製"]),
-    ("印刷前の確認","印刷",["モデル分析","肉厚チェック","干渉チェック","2部品を再配置","自動分割","定規"]),
-    ("書き出す","印刷",["STL出力","Bambu Studio","分割STL出力"]),
-    ("設計と保存","便利",["全体表示","操作履歴","別版を保存","次の加工","プロンプト集"])
+    ("印刷前の確認","印刷",["印刷チェック","モデル分析","肉厚チェック","干渉チェック","2部品を再配置","自動分割","定規"]),
+    ("書き出す","印刷",["STL出力","分割STL出力"]),
+    ("設計と保存","便利",["全体表示","操作履歴","別版を保存"]),
+    ("01　基本形を作る","治具",["材料の受け台","穴あけ定規","写真から作図","治具の再編集"]),
+    ("02　位置決め・加工","治具",["穴位置を転写","固定・補強","すき間加工","重なり確認"]),
+    ("03　試し刷り","治具",["部分試し刷り","すき間見本"])
 ]
 HELP={
+    "プリンタベッドの寸法":"印刷できる幅と奥行きを入力します。既存の部品は移動しません。高さは判定対象外です。",
+    "材料の受け台":"材料の寸法から受け台、L字受け、丸棒のV溝を作ります。",
+    "穴あけ定規":"穴径・個数・間隔・ガイド高さを指定します。",
+    "治具の再編集":"テンプレートから作った治具本体を選択します。",
+    "写真から作図":"下敷きに画像やPDFを選び、2点で実寸を合わせて描きます。",
+    "固定・補強":"平面を選び、ピン・長穴・リブ・肉抜きなどを配置します。",
+    "穴位置を転写":"丸穴が開いた平面から別のガイド板を作ります。",
+    "すき間加工":"受け側と差し込む部品をCtrlで選択し、すき間付きでくり抜きます。",
+    "重なり確認":"Ctrlで2つ以上の部品を選びます。",
+    "部分試し刷り":"選択部品の一部分をSTLに書き出します。元の立体はそのままです。",
+    "すき間見本":"6段階のすき間を試せるプレートとピンを作ります。",
+    "加工履歴":"穴・角丸・面取りを後から変更、削除します。",
+    "スケッチ再編集":"ペイントスケッチを編集し、外寸に合わせて穴と辺を再計算します。",
+    "印刷チェック":"外寸、薄い部分、下向きの面を調べます。",
+    "部品ライブラリ":"部品を選んで登録できます。標準部品や開いている文書からも再利用できます。",
+    "溝・レール":"平面を選び、凹のスライド溝か、差し込む凸のレールを作ります。",
+    "専用加工":"平面を1つ選びます。ネジ穴、補強リブ、ハニカムなどをプレビューできます。",
+    "はめ合い調整":"受け側と差し込む側をCtrlで選択。選択なしでテストピースを作れます。",
     "干渉チェック":"Ctrlで選んだ部品どうしが重なっていないか調べます。",
     "2部品を再配置":"Ctrlで独立した2つの部品を選び、4 mm離して底面に並べます。",
     "四角柱":"横幅・奥行・高さを指定して、箱のもとになる立体を作ります。",
+    "ペイントスケッチ":"選択なしで新規作成。平面を選ぶと追加作図。作成した立体全体を選ぶと再編集。",
+    "正多角柱":"辺の数と、頂点を通る円の直径、高さを入力します。",
+    "長円柱":"両端が半円の小判型です。全長は端から端まで、幅は半円の直径です。",
     "円柱":"直径と高さを指定します。穴をあける工具にも使えます。",
     "ケースと蓋":"外寸を入力すると、箱と蓋を印刷用に並べます。すき間は片側の値です。",
-    "寸法変更":"四角柱・円柱・球を1つ選びます。",
+    "寸法変更":"基本の形で作った立体を1つ選びます。",
     "面を伸縮":"四角柱の面を選択。負の値で縮めます。",
     "角丸":"丸くする辺を選びます。Ctrlを押すと複数の辺を選べます。",
     "面取り":"選んだ辺を斜めに削ります。",
-    "空洞化":"四角柱の上側を開き、底と側面を残します。",
+    "空洞化":"円柱・四角柱・角丸付きの四角柱に使えます。上側を開き、底と側面を残します。",
+    "面に穴":"側面や斜めの平面に垂直な穴を開けます。深さを指定できます。",
     "貫通穴":"水平な面を選びます。位置は立体の中心からの距離です。",
     "ネジ通し穴":"水平な面を選びます。ねじ山のない通し穴を開けます。",
     "文字入れ":"水平な上面に文字を付けます。高さを負にすると彫り込みます。",
@@ -87,58 +181,14 @@ HELP={
     "肉厚チェック":"薄い箇所を部分測定します。印刷前にスライサーでも確認してください。",
     "STL出力":"印刷用の立体を選択します。編集用にはFCStdも保存してください。",
 }
-ALIASES={"角丸":"フィレット 角を丸める","四角柱":"箱 直方体 ブロック","ケースと蓋":"箱 ふた フタ 容器",
+ALIASES={"正多角柱":"三角柱 六角柱 八角柱 多角形 正六角形","長円柱":"小判型 カプセル 長丸 長穴 トラック 楕円","材料の受け台":"基本形 V溝 丸棒 L字 角度ブロック","固定・補強":"ピン 長穴 リブ 結束 目盛り インサート ナット ゴム ハニカム クランプ","角丸":"フィレット 角を丸める","四角柱":"箱 直方体 ブロック","ケースと蓋":"箱 ふた フタ 容器",
+         "専用加工":"ヒートインサート穴 六角ナットポケット 皿ネジ穴 皿ねじ 座ぐり穴 補強リブ ハニカム ケーブル通し スライド溝 スナップフィット 象の足対策 面取り",
+         "溝・レール":"凹 凸 スライド溝 スライドレール はめ込み はめ合い ほぞ アリ溝 突起",
+         "はめ合い調整":"すき間 隙間 クリアランス テストピース 印刷結果",
+         "部品ライブラリ":"ねじ ネジ ナット ベアリング 保存 お気に入り 再利用",
          "寸法変更":"サイズ 大きさ","空洞化":"箱 シェル","定規":"測定 計測 長さ 距離","面取り":"角削り",
          "輪郭を立体化":"画像 イラスト ロゴ","自動分割":"ダボ 接合","スナップ":"吸着 整列","複製":"コピー",
          "操作履歴":"取り消し 戻す","文字入れ":"彫刻 文字 テキスト","移動":"動かす","円柱":"丸 棒"}
-
-class Handle(Q.QPushButton):
-    """Click for exact size or drag horizontally in one undo step."""
-    def __init__(self, owner, index):
-        super().__init__()
-        self.owner = owner
-        self.index = index
-        self.origin = None
-        self.setCursor(C.Qt.SizeHorCursor)
-        self.setToolTip("クリックで数値入力 ｜ 左右ドラッグで伸縮（Shiftで微調整）")
-        self.setStyleSheet("QPushButton{background:#125858;color:white;padding:7px;border-radius:5px;} QPushButton:hover{background:#147c76;}")
-
-    def mousePressEvent(self,event):
-        if event.button()==C.Qt.LeftButton:
-            sel = self.owner.selection()
-            if len(sel)!=1 or self.index>=len(M.dims.get(sel[0].Object.TypeId,())):
-                return
-            self.obj = sel[0].Object
-            self.key = M.dims[self.obj.TypeId][self.index]
-            self.factor = 2 if self.key=="Radius" else 1
-            self.base = getattr(self.obj,self.key).Value*self.factor
-            self.origin = event.globalPos().x()
-            self.dragging = False
-
-    def mouseMoveEvent(self,event):
-        if self.origin is None:
-            return
-        delta = event.globalPos().x()-self.origin
-        if not self.dragging:
-            if abs(delta)<3:
-                return
-            self.obj.Document.openTransaction("ドラッグで伸縮")
-            self.dragging = True
-        scale = 0.01 if event.modifiers() & C.Qt.ShiftModifier else 0.2
-        value = max(0.1,self.base+delta*scale)
-        setattr(self.obj,self.key,value/self.factor)
-        self.obj.Document.recompute()
-        self.setText("%s  %.2f" % (labels[self.key],value))
-
-    def mouseReleaseEvent(self,event):
-        if self.origin is None:
-            return
-        self.origin = None
-        if self.dragging:
-            self.obj.Document.commitTransaction()
-        else:
-            self.owner.run("寸法変更")
-
 
 class Panel(Q.QDockWidget):
     def __init__(self, main):
@@ -153,27 +203,35 @@ class Panel(Q.QDockWidget):
         outer.setSpacing(0)
         top,tools=D.frame("surface",pad=12)
         outer.addWidget(top)
-        self.guide = Assistant(main,self)
-        self.compact=main.width()<1280
         info,card=D.frame("hint",pad=10)
         self.selectionTitle=D.label("","status")
         self.selectionTitle.setSizePolicy(Q.QSizePolicy.Ignored,Q.QSizePolicy.Preferred)
         card.addWidget(self.selectionTitle)
         self.tip=D.label("")
         self.tip.setWordWrap(True)
-        card.addWidget(self.tip)
-        self.nextrow=Q.QHBoxLayout()
+        tiprow=Q.QHBoxLayout()
+        tiprow.addWidget(self.tip,1)
+        self.allOps=Q.QToolButton()
+        self.allOps.setCheckable(True)
+        self.allOps.setCursor(C.Qt.PointingHandCursor)
+        self.allOps.setToolTip("選んだ箇所で使える操作をすべて表示")
+        self.allOps.clicked.connect(lambda *_:self.refresh())
+        self.allOps.hide()
+        tiprow.addWidget(self.allOps)
+        card.addLayout(tiprow)
         self.quick=[]
-        for i in range(2):
+        self.actions=Q.QGridLayout()
+        self.actions.setSpacing(4)
+        for i in range(12):
             btn=D.button("","primary" if i==0 else "")
             btn.clicked.connect(lambda checked=False,b=btn:self.recommended(b.property("command")))
             self.quick.append(btn)
-            self.nextrow.addWidget(btn)
-        card.addLayout(self.nextrow)
+            self.actions.addWidget(btn,i//2,i%2)
+        card.addLayout(self.actions)
         tools.addWidget(info)
         self.search=Q.QLineEdit()
         self.search.addAction(D.icon("search"),Q.QLineEdit.LeadingPosition)
-        self.search.setPlaceholderText("操作を検索　例：穴、箱、コピー")
+        self.search.setPlaceholderText("操作・設定を検索　例：穴、ベッド")
         self.search.setClearButtonEnabled(True)
         tools.addWidget(self.search)
         self.search.installEventFilter(self)
@@ -181,7 +239,7 @@ class Panel(Q.QDockWidget):
         self.nav={}
         nav=Q.QHBoxLayout()
         nav.setSpacing(2)
-        for name in ("作成","加工","配置","印刷","便利"):
+        for name in ("作成","加工","配置","治具","印刷","便利"):
             b=D.button(name,"nav")
             b.setCheckable(True)
             b.setChecked(name==self.tab)
@@ -238,62 +296,105 @@ class Panel(Q.QDockWidget):
                     btn.setToolTip(HELP.get(name,name)+"\n右クリックでお気に入りを切り替え")
                     target[name] = btn
                 grid.addWidget(self.buttons[name],i//2,i%2)
+            if category=="治具":
+                text={"01":"「基本形を選ぶ」で受け台・L字・V溝・角度ブロックを選べます。",
+                      "02":"平面を選択 → 穴の転写・固定・補強\nCtrlで2部品を選択 → すき間・重なり",
+                      "03":"部品を選ぶと一部分だけSTLにできます。"}[heading[:2]]
+                guide=D.label(text)
+                guide.setWordWrap(True)
+                guide.setStyleSheet("padding:2px 3px;color:#486075")
+                grid.addWidget(guide,2,0,1,2)
+                body.jig_hint=guide
+                if "材料の受け台" in names:
+                    self.buttons["材料の受け台"].setText("基本形を選ぶ")
+                    self.buttons["材料の受け台"].setAccessibleName("基本形を選ぶ")
         self.search.textChanged.connect(self.filter)
-        self.check = Q.QCheckBox("印刷ベッドを表示（20 mm 方眼）")
-        self.check.setChecked(True)
-        self.measurements=ViewTools.Overlay()
+        self.check=Q.QCheckBox("グリッドを表示")
+        self.check.setChecked(prefs.GetBool("GridVisible",True))
+        self.highlight=Q.QCheckBox("ベッドの範囲を色分け")
+        self.bed_button=Q.QPushButton()
+        self.update_bed_label()
+        self.bed_button.clicked.connect(self.configure_bed)
+        self.highlight.setChecked(prefs.GetBool("GridHighlight",True))
+        self.measurements=ViewTools.Overlay(self)
+        self.highlighting=ViewTools.SelectionColor()
         self.show_sizes=Q.QCheckBox("立体の寸法線を表示")
         self.show_sizes.setChecked(True)
+        self.help_button=D.button("はじめての使い方","","book")
+        self.help_button.clicked.connect(lambda checked=False:self.recommended("使い方"))
+        self.help_button.setToolTip("ケースの作成からSTL保存までを確認します")
+        layout.addWidget(self.help_button)
         self.options=D.label("表示設定　·　検索では全機能が使えます","subtitle")
         self.level=Q.QComboBox()
         self.level.addItems(["初級　基本操作を中心に表示","標準　分割・接合や配置を追加","上級　すべての機能を表示"])
         self.level.setCurrentIndex(max(0,min(2,prefs.GetInt("Level",0))))
         self.level.currentIndexChanged.connect(self.change_level)
-        for widget in (self.options,self.level,self.check,self.show_sizes):
+        for widget in (self.options,self.level,self.check,self.bed_button,self.highlight,self.show_sizes):
             layout.addWidget(widget)
         self.explain=D.label("よく使う操作は右クリックでお気に入りに登録できます。")
         self.explain.setWordWrap(True)
         layout.addWidget(self.explain)
         layout.addStretch()
         foot,footer=D.frame("bottom",Q.QHBoxLayout,pad=10)
-        self.toggle=D.button("AI 相談","", "ai")
-        self.toggle.setCheckable(True)
-        self.toggle.clicked.connect(lambda checked=False:self.guide.setVisible(self.toggle.isChecked()))
-        self.guide.visibilityChanged.connect(self.toggle.setChecked)
         self.undo=D.button("戻す","","undo")
         self.undo.setToolTip("直前の操作を取り消す（Ctrl+Z）")
         self.undo.clicked.connect(self.undo_last)
         standard=D.button("標準編集")
         standard.setToolTip("FreeCAD 標準の Part で編集")
         standard.clicked.connect(self.standard)
-        for btn in (self.undo,standard,self.toggle):
+        for btn in (self.undo,standard):
             footer.addWidget(btn)
         outer.addWidget(foot)
         self.update_stars()
-        self.overlay = Q.QFrame(main)
-        row = Q.QHBoxLayout(self.overlay)
-        self.handles = [Handle(self,i) for i in range(3)]
-        for h in self.handles:
-            row.addWidget(h)
-        self.overlay.hide()
         self.root = None
-        self.node = bed()
+        self.gridBox=Q.QComboBox(main)
+        self.gridBox.setAccessibleName("グリッド間隔")
+        self.gridBox.setToolTip("グリッド間隔を変更します。スナップの間隔は上部の「スナップ」を右クリックして指定できます。")
+        self.gridBox.setStyleSheet("QComboBox{background:#203649;color:white;border:1px solid #6e8896;border-radius:6px;padding:5px 10px;} QAbstractItemView{background:white;color:#203649;selection-background-color:#126665;selection-color:white;}")
+        self.gridBox.addItem("グリッド  非表示",0)
+        for step in GRID_STEPS:
+            self.gridBox.addItem(f"グリッド  {step} mm",step)
+        self.gridStep=prefs.GetInt("GridStep",20)
+        if self.gridStep not in GRID_STEPS:
+            self.gridStep=20
+        self.gridBox.setCurrentIndex(self.gridBox.findData(self.gridStep if self.check.isChecked() else 0))
+        self.gridBox.adjustSize()
+        self.gridBox.hide()
+        self.node=self.camera=None
+        self.gridBox.currentIndexChanged.connect(self.change_grid)
+        self.check.toggled.connect(lambda on:self.gridBox.setCurrentIndex(self.gridBox.findData(self.gridStep if on else 0)))
+        self.highlight.toggled.connect(self.change_grid)
+        self.editor=Edit.Editor(self,prefs)
+        self.handles=self.editor.grips[:3]
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(250)
+        self.selectionTimer=C.QTimer(self)
+        self.selectionTimer.setSingleShot(True)
+        self.selectionTimer.timeout.connect(self.refresh)
+        Gui.Selection.addObserver(self)
         self.refresh()
+
+    def selectionChanged(self,*args):
+        if self.timer.isActive():
+            self.selectionTimer.start(0)
+
+    addSelection=removeSelection=clearSelection=setSelection=selectionChanged
 
     def eventFilter(self,obj,event):
         if obj is self.search and event.type()==C.QEvent.KeyPress and event.key()==C.Qt.Key_Escape:
             self.search.clear()
             return True
         if event.type()==C.QEvent.HoverEnter and isinstance(obj,Q.QPushButton):
-            k=obj.text()
+            k="材料の受け台" if obj is self.buttons.get("材料の受け台") else obj.text()
             if k in HELP or not obj.isEnabled():
                 Gui.getMainWindow().statusBar().showMessage(HELP.get(k,"操作する立体を選択してください。"),4500)
         return super().eventFilter(obj,event)
 
     def recommended(self,command):
+        self.refresh()
+        if command not in self.context_ops and command!="使い方":
+            return
         if command!="使い方":
             self.run(command)
             return
@@ -302,8 +403,9 @@ class Panel(Q.QDockWidget):
         form=D.dialog(dlg,"小物ケースを作ってみよう")
         for step,body in [
                 ("1   形を作る","「ケースと蓋」を開きます。最初はそのままの寸法で「作成」を押してください。"),
-                ("2   部品を選ぶ","背景をクリックして選択を解除し、箱の辺をクリックします。左上の「角丸」で半径 1 mm を試せます。"),
-                ("3   保存する","Ctrl+S で編集用に保存します。印刷する部品を選び、「印刷」から STL を出力します。")]:
+                ("2   部品を選ぶ","背景をクリックして選択を解除し、箱の辺をクリックします。「角丸」で半径を 1 mm にし、仕上がりを見て「確定」を押します。"),
+                ("3   ベッドを設定する","「便利」→「ベッド寸法」で幅（X）と奥行き（Y）を入力します。青緑の枠が印刷範囲の目安です。"),
+                ("4   保存する","Ctrl+S で編集用に保存します。印刷する部品を選び、「印刷」→「STL出力」で保存します。")]:
             form.addRow(D.label(step,"status"))
             line=D.label(body)
             line.setWordWrap(True)
@@ -325,6 +427,7 @@ class Panel(Q.QDockWidget):
         self.tab=tab
         self.search.clear()
         self.filter()
+        self.refresh()
         self.scroll.verticalScrollBar().setValue(0)
 
     def standard(self):
@@ -400,70 +503,88 @@ class Panel(Q.QDockWidget):
                     show=True
             show=show and (bool(i) if query else self.categories[i]==self.tab)
             found |= show
+            if hasattr(body,"jig_hint"):
+                body.jig_hint.setVisible(not query)
             header.setVisible(show)
             body.setVisible(show and opened)
+        settings=not query and self.tab=="便利"
+        def matches(words):
+            return settings or bool(query and any(query in word for word in words.split()))
+        for widget,words in (
+            (self.help_button,"使い方 はじめての使い方 ヘルプ 入門 ガイド チュートリアル help"),
+            (self.bed_button,"ベッド寸法 プリンタベッド プリンター サイズ 印刷範囲 造形範囲 bed 設定"),
+            (self.highlight,"色分け ベッド グリッド 印刷範囲 造形範囲 設定"),
+            (self.check,"グリッド 方眼 設定"),
+            (self.show_sizes,"寸法表示 設定"),
+            (self.level,"初級 標準 上級 レベル 設定")):
+            visible=matches(words)
+            widget.setVisible(visible)
+            found |= visible
         self.empty.setVisible(not found)
         self.scroll.verticalScrollBar().setValue(0)
-        for widget in (self.options,self.level,self.show_sizes,self.check,self.explain):
+        for widget in (self.options,self.explain):
             widget.setVisible(not query and self.tab=="便利")
 
-    def dimensions(self,a):
-        main = Gui.getMainWindow()
-        mdi = main.findChild(Q.QMdiArea)
-        if not a or a.TypeId not in M.dims:
-            self.overlay.hide()
+    def change_grid(self,*args):
+        step=self.gridBox.currentData()
+        self.gridStep=step or self.gridStep
+        self.check.setChecked(bool(step))
+        prefs.SetInt("GridStep",self.gridStep)
+        prefs.SetBool("GridVisible",bool(step))
+        prefs.SetBool("GridHighlight",self.highlight.isChecked())
+        self.detach()
+        self.refresh()
+
+    def position_grid(self,view):
+        main=Gui.getMainWindow()
+        mdi=main.findChild(Q.QMdiArea)
+        sub=mdi.activeSubWindow() if mdi else None
+        area=sub.widget() if sub else None
+        if not hasattr(view,"getSceneGraph") or not area or not area.isVisible() or area.width()<210:
+            self.gridBox.hide()
             return
-        keys = M.dims[a.TypeId]
-        for i,h in enumerate(self.handles):
-            h.setVisible(i<len(keys))
-            if i<len(keys) and h.origin is None:
-                key = keys[i]
-                val = getattr(a,key).Value*(2 if key=="Radius" else 1)
-                h.setText("%s  %g mm" % (labels[key],val))
-        self.overlay.adjustSize()
-        area = mdi or main.centralWidget()
-        if not area or Q.QApplication.activeModalWidget():
-            self.overlay.hide()
+        if not area.inherits("Gui::View3DInventor"):
+            self.gridBox.hide()
             return
-        pos = area.mapTo(main,C.QPoint(8,8))
-        self.overlay.move(pos)
-        self.overlay.show()
-        self.overlay.raise_()
+        pos=area.mapTo(main,C.QPoint(area.width()-self.gridBox.width()-14,area.height()-self.gridBox.height()-14))
+        self.gridBox.move(pos)
+        if self.gridBox.isHidden():
+            self.gridBox.show()
+            self.gridBox.raise_()
 
     def detach(self):
         if self.root is not None:
             self.root.removeChild(self.node)
             self.root = None
+            self.node=self.camera=None
 
     def selection(self):
-        return [s for s in Gui.Selection.getSelectionEx() if hasattr(s.Object,"Shape")
+        return [s for s in Gui.Selection.getSelectionEx() if s.Object.Document==App.ActiveDocument and hasattr(s.Object,"Shape")
                 and not s.Object.Shape.isNull() and s.Object.Shape.Solids]
 
     def refresh(self):
-        compact=Gui.getMainWindow().width()<1280
-        if compact!=self.compact:
-            self.compact=compact
-            if not self.guide.job and not self.guide.steps and not self.guide.input.toPlainText():
-                self.guide.setVisible(not compact)
         doc = Gui.activeDocument()
         view = doc.activeView() if doc else None
+        self.position_grid(view)
         root = view.getSceneGraph() if self.check.isChecked() and hasattr(view,"getSceneGraph") else None
-        if root != self.root:
+        camera=view.getCameraNode() if root is not None else None
+        if root != self.root or camera!=self.camera:
             self.detach()
-            self.root = root
             if root is not None:
-                root.addChild(self.node)
+                self.node=bed(camera,self.gridStep,self.highlight.isChecked())
+                self.root,self.camera=root,camera
+                root.insertChild(self.node,0)
         sel = self.selection() if doc else []
         n = len(sel)
         a = sel[0].Object if n else None
         sub = sel[0].SubElementNames if n else []
         face = n==1 and len(sub)==1 and sub[0].startswith("Face")
-        active = {"四角柱","円柱","球","全体表示"}
+        active = set(types) | set(M.PROFILES) | {"全体表示","ペイントスケッチ"}
         if n:
             active.add("STL出力")
         if n==1:
             active.update(["移動","回転","複製","ベッドに置く","マウスで移動"])
-            if a.TypeId in M.dims:
+            if a.TypeId in M.dims or M.profile_name(a):
                 active.add("寸法変更")
             if face:
                 active.add("貫通穴")
@@ -475,10 +596,10 @@ class Panel(Q.QDockWidget):
             active.update(["合体","くり抜き","中心を揃える"])
         active.add("ケースと蓋")
         if n:
-            active.update(["定規","Bambu Studio","干渉チェック"])
+            active.update(["定規","干渉チェック"])
         if n==1:
             active.update(["円形複製","等間隔複製"])
-            if a.TypeId=="Part::Box":
+            if a.TypeId=="Part::Cylinder" or T.rounded_box(a):
                 active.add("空洞化")
             if face:
                 active.update(["ネジ通し穴","磁石穴","文字入れ"])
@@ -487,22 +608,43 @@ class Panel(Q.QDockWidget):
         if n==2:
             active.add("位置合わせ")
         active.update(Templates.TEMPLATES)
-        active.update(["プロンプト集","輪郭を立体化","写真の浮き彫り"])
+        active.update(("部品ライブラリ","はめ合い調整"))
+        if face and isinstance(sel[0].SubObjects[0].Surface,T.Part.Plane):
+            active.update(("専用加工","溝・レール"))
+        active.update(["輪郭を立体化","写真の浮き彫り"])
         if doc:
             active.update(["操作履歴","別版を保存"])
         if n:
-            active.update(["モデル分析","次の加工","分割STL出力"])
+            active.update(["モデル分析","分割STL出力"])
         if n==1:
-            active.update(["自動分割","肉厚チェック"])
+            active.update(["自動分割","肉厚チェック","印刷チェック"])
+            root,steps=Finish.chain(a)
+            if steps:
+                active.add("加工履歴")
+            if hasattr(root,"PaintData"):
+                active.add("スケッチ再編集")
         if n==2:
             active.update(["面を合わせる","スナップ","2部品を再配置"])
-        self.measurements.update(view,a if n==1 and self.show_sizes.isChecked() else None)
-        self.dimensions(a if n==1 else None)
-        self.guide.update_selection(sel)
+        active.update(("材料の受け台","穴あけ定規","写真から作図","すき間見本"))
+        if n==1:
+            active.add("部分試し刷り")
+            if hasattr(a,"JigData") and not a.InList:
+                active.add("治具の再編集")
+        if "専用加工" in active:
+            active.update(("穴位置を転写","固定・補強"))
+        if n==2:
+            active.add("すき間加工")
+        if n>=2:
+            active.add("重なり確認")
+        self.highlighting.update(view,sel)
+
         horizontal=False
         if face:
             f=sel[0].SubObjects[0]
             horizontal=isinstance(f.Surface,T.Part.Plane) and abs(f.normalAt(0,0).z)>.999999
+            active.update(["断面","半透明"])
+            if not horizontal and isinstance(f.Surface,T.Part.Plane):
+                active.add("面に穴")
             if not horizontal:
                 active.difference_update(["貫通穴","ネジ通し穴"])
             if not horizontal or f.normalAt(0,0).z<0:
@@ -523,50 +665,79 @@ class Panel(Q.QDockWidget):
                 b=a.Shape.BoundBox
                 size=" × ".join(f"{x:.2f}".rstrip("0").rstrip(".") for x in (b.XLength,b.YLength,b.ZLength))
                 title+="   "+size+" mm"
-            if n==2:
-                hint="最初の部品を基準に位置を合わせます。"
-                choices=["位置合わせ","合体"]
-            elif n>2:
-                hint="選択した部品をまとめて書き出せます。"
-                choices=["STL出力","分割STL出力"]
-            elif face:
-                if horizontal:
-                    hint="水平面を選択中。穴は上下に貫通します。"
-                    choices=["貫通穴","文字入れ" if f.normalAt(0,0).z>0 else "定規"]
-                else:
-                    hint="穴あけは水平な面を選んでください。"
-                    choices=["面を伸縮" if "面を伸縮" in active else "移動","モデル分析"]
-            elif "角丸" in active:
-                hint=f"辺を {len(sub)} 本選択中。Ctrlで辺を追加できます。"
-                choices=["角丸","面取り"]
+            if n>1:
+                hint="Ctrl で部品を追加できます。"
             else:
                 hint="面を選ぶと穴あけ、辺を選ぶと角丸が使えます。"
-                choices=["寸法変更" if "寸法変更" in active else "移動","複製"]
-            if not all(M.inside(s.Object.Shape) for s in sel):
-                title="範囲外  ·  "+title
-                if n==1 and max(b.XLength,b.YLength,b.ZLength)>180:
-                    hint="180 mm を超えています。分割を検討してください。"
-                    choices=["自動分割","モデル分析"]
-        if self.selectionTitle.toolTip()!=title:
-            self.selectionTitle.setStyleSheet("color:#a34215;" if title.startswith("範囲外") else "")
+        if sum(max(1,len(s.SubObjects)) for s in sel)>2:
+            active.discard("定規")
+        if n==1 and a.TypeId in M.dims and not all(Edit.editable(a,k) for k in M.dims[a.TypeId]):
+            active.difference_update(["寸法変更","面を伸縮"])
+        label,ops=Edit.context(sel,active)
+        extras=[k for k in ("加工履歴","スケッチ再編集") if k in active]
+        if extras:
+            ops=ops+extras if sub else extras+["印刷チェック"]+ops
+        self.context_ops=ops
+        if n:
+            choices=ops if sub or n>1 else ops[:3] if extras else ops[:2]
+            title="選択中  "+label+"  ·  "+title
+            if face:
+                hint=f"面積 {f.Area:.2f} mm²　·　" + ("平面を選ぶと穴あけできます" if label=="曲面" else "選択面の操作")
+            elif n==1 and sub:
+                hint="選んだ箇所で使える操作です。"
+        if self.tab=="治具" and not self.search.text():
+            if not n:
+                title="治具作成"
+                hint="まず基本形を選ぶか、写真から輪郭を描きます。"
+                choices=[]
+            elif "固定・補強" in active:
+                hint="選んだ平面に加工するか、丸穴からガイド板を作ります。"
+                choices=["固定・補強","穴位置を転写"]
+            elif n==1:
+                hint="材料寸法を変更できます。追加加工するには平面を選びます。" if "治具の再編集" in active else "穴や固定具を追加するには平面を選びます。"
+                choices=[k for k in ("治具の再編集","部分試し刷り","印刷チェック") if k in active][:2]
+            else:
+                hint="受け側と相手の順番は加工画面で入れ替えられます。" if n==2 else "複数部品の重なりを確認できます。"
+                choices=[k for k in ("すき間加工","重なり確認") if k in active]
+            self.context_ops=list(dict.fromkeys(choices+ops))
+        self.editor.update(view,sel,label,ops)
+        self.measurements.update(view,a if n==1 and self.show_sizes.isChecked() else None)
         self.selectionTitle.setToolTip(title)
+        if getattr(self,"selected_badge",None)!=bool(n):
+            self.selected_badge=bool(n)
+            self.selectionTitle.setStyleSheet("background:#ffe3af;color:#713500;border-radius:5px;padding:5px;" if n else "")
         self.selectionTitle.setText(self.selectionTitle.fontMetrics().elidedText(title,C.Qt.ElideRight,max(220,self.width()-54)))
         self.tip.setText(hint)
         help_text=""
         if self.search.text().strip():
             matches=[k for k,btn in self.buttons.items() if not btn.isHidden()]
-            if matches and not any(k in active for k in matches):
+            if "貫通穴" in matches and "貫通穴" not in active and "面に穴" not in active:
+                help_text="水平な面を選ぶと「貫通穴」、側面を選ぶと「面に穴」が使えます。"
+            elif matches and not any(k in active for k in matches):
                 help_text=HELP.get(matches[0],"先に加工したい部品を選んでください。")
+        elif self.tab=="治具":
+            help_text=""
         elif self.tab=="加工":
-            help_text="辺を選ぶと角丸、水平な面を選ぶと穴あけが使えます。"
+            help_text="辺は角丸、水平面は貫通穴、側面は「面に穴」が使えます。"
         elif self.tab=="配置":
             help_text="位置合わせは、固定側を選んでから Ctrl を押して移動側を選びます。"
         elif self.tab=="印刷":
             help_text="印刷する部品を選んでください。編集用には Ctrl+S で保存します。"
-        if not self.search.text() and self.level.currentIndex()<2 and self.tab!="便利":
+        if not self.search.text() and self.level.currentIndex()<2 and self.tab not in ("便利","治具"):
             help_text+=(" " if help_text else "")+"「便利」で表示レベルを変更できます。"
         self.selectionHelp.setText(help_text)
         self.selectionHelp.setVisible(bool(help_text))
+        signature=tuple(choices)
+        if signature!=getattr(self,"lastChoices",None):
+            self.allOps.setChecked(False)
+            self.lastChoices=signature
+        self.allOps.setVisible(len(choices)>4)
+        if len(choices)>4:
+            self.allOps.setText("閉じる" if self.allOps.isChecked() else f"他 {len(choices)-4} 件")
+            if not self.allOps.isChecked():
+                choices=choices[:4]
+        for i,btn in enumerate(self.quick):
+            btn.setVisible(i<len(choices))
         for btn,k in zip(self.quick,choices):
             if btn.property("command")!=k:
                 btn.setProperty("command",k)
@@ -578,12 +749,25 @@ class Panel(Q.QDockWidget):
             self.favs[key].setEnabled(key in active)
 
     def ask(self,title,fields):
+        if title in Holes.HOLES:
+            sel=self.selection()
+            if len(sel)!=1 or len(sel[0].SubObjects)!=1 or not isinstance(getattr(sel[0].SubObjects[0],"Surface",None),T.Part.Plane):
+                raise ValueError("加工する平面を1つ選んでください。")
+            self.refresh()
+            if not self.editor.area:
+                raise ValueError("3Dビューで面を選び直してください。")
+            if title not in self.context_ops:
+                raise ValueError("選択面に対応する穴を選んでください。")
+            return Holes.Drill(self,title,fields,sel[0]).run()
         dlg = Q.QDialog(self)
         dlg.setWindowTitle(title)
         form = D.dialog(dlg,title,HELP.get(title,"入力した寸法で形を作成します。" if title in Templates.TEMPLATES else ""))
         boxes = []
         for key,value,minimum in fields:
-            if key in Templates.COUNTS:
+            if key=="辺の数":
+                box=Q.QSpinBox()
+                box.setRange(3,1000)
+            elif key in Templates.COUNTS:
                 box=Q.QSpinBox()
                 box.setRange(1,24)
             elif key=="総数":
@@ -600,7 +784,23 @@ class Panel(Q.QDockWidget):
             box.setValue(value)
             form.addRow(key,box)
             boxes.append(box)
-        if title in types or title=="寸法変更":
+        profile=title if title in M.PROFILES else None
+        if title=="寸法変更":
+            profile=M.profile_name(self.selection()[0].Object)
+        if profile:
+            doc=App.ActiveDocument
+            values=[b.value() for b in boxes]
+            if title in M.PROFILES:
+                preview=M.make_profile(doc,profile,values)
+                view=Gui.activeDocument().activeView()
+                view.viewAxonometric()
+                view.fitAll()
+            else:
+                preview=self.selection()[0].Object
+            status=D.label("","status")
+            status.setWordWrap(True)
+            form.addRow(status)
+        elif title in types or title=="寸法変更":
             doc = App.ActiveDocument
             if title in types:
                 preview = M.make(doc,types[title],[b.value() for b in boxes])
@@ -615,13 +815,27 @@ class Panel(Q.QDockWidget):
                 doc.recompute()
                 if title in types:
                     c = M.center(preview)
-                    M.shift(preview,V(90-c.x,90-c.y,-preview.Shape.BoundBox.ZMin))
+                    M.shift(preview,M.bed_center()-V(c.x,c.y,preview.Shape.BoundBox.ZMin))
                     doc.recompute()
             for box in boxes:
                 box.valueChanged.connect(update)
             form.addRow(D.label("プレビュー中  ·  キャンセルで元に戻ります","status"))
         buttons = Q.QDialogButtonBox(Q.QDialogButtonBox.Ok|Q.QDialogButtonBox.Cancel)
-        D.actions(buttons,"作成" if title in types or title in Templates.TEMPLATES or title=="ケースと蓋" else "確定")
+        D.actions(buttons,"作成" if title in types or title in M.PROFILES or title in Templates.TEMPLATES or title=="ケースと蓋" else "確定")
+        if profile:
+            def update_profile(*args):
+                try:
+                    M.resize_profile(preview,[b.value() for b in boxes])
+                    doc.recompute()
+                    valid(preview)
+                    status.setText("プレビュー中  ·  キャンセルで元に戻ります")
+                    buttons.button(Q.QDialogButtonBox.Ok).setEnabled(True)
+                except Exception as err:
+                    status.setText(str(err))
+                    buttons.button(Q.QDialogButtonBox.Ok).setEnabled(False)
+            for box in boxes:
+                box.valueChanged.connect(update_profile)
+            update_profile()
         if title=="ケースと蓋":
             note=D.label("","status")
             note.setWordWrap(True)
@@ -644,7 +858,7 @@ class Panel(Q.QDockWidget):
         dlg.move(self.mapToGlobal(C.QPoint(6,90)))
         if not (dlg.exec() if hasattr(dlg,"exec") else dlg.exec_()):
             raise InterruptedError()
-        if title in types:
+        if title in types or title in M.PROFILES:
             doc.removeObject(preview.Name)
         return [b.value() for b in boxes]
 
@@ -654,22 +868,29 @@ class Panel(Q.QDockWidget):
             raise InterruptedError()
         return items.index(item)
 
-    def bambu(self,objs):
-        exe = prefs.GetString("BambuExe",r"C:\Program Files\Bambu Studio\bambu-studio.exe")
-        if not os.path.isfile(exe):
-            exe = Q.QFileDialog.getOpenFileName(self,"Bambu Studio を選択","","Bambu Studio (bambu-studio.exe)")[0]
-            if not exe:
-                return
-            prefs.SetString("BambuExe",exe)
-        path = os.path.join(tempfile.mkdtemp(prefix="PrintCAD-"),"PrintCAD.stl")
-        M.export(objs,path)
-        subprocess.Popen([exe,path])
+    def update_bed_label(self):
+        w,d=M.bed_size()
+        self.bed_button.setText(f"ベッド寸法　{w:g} × {d:g} mm　変更")
+
+    def configure_bed(self):
+        w,d=M.bed_size()
+        try:
+            w,d=self.ask("プリンタベッドの寸法",[("幅（X）",w,1),("奥行き（Y）",d,1)])
+        except InterruptedError:
+            return
+        prefs.SetFloat("BedWidth",w)
+        prefs.SetFloat("BedDepth",d)
+        self.update_bed_label()
+        self.change_grid()
 
     def run(self,k):
         transaction = False
         try:
-            if k=="プロンプト集":
-                Review.library(self.guide)
+            if self.editor.dragging:
+                self.editor.finish(False)
+            if k in ("半透明","断面"):
+                self.editor.open_properties()
+                (self.editor.glass if k=="半透明" else self.editor.section).toggle()
                 return
             d = App.ActiveDocument or App.newDocument()
             view = Gui.getDocument(d.Name).activeView()
@@ -687,17 +908,25 @@ class Panel(Q.QDockWidget):
                         raise ValueError("別版用に新しい名前を指定してください。")
                     d.saveCopy(path)
                 return
+            if k=="印刷チェック":
+                Q.QMessageBox.information(self,k,Print.preflight(a.Shape))
+                return
             if k=="モデル分析":
                 Q.QMessageBox.information(self,k,"\n\n".join(Review.analyze(o) for o in objs[:6]))
+                return
+            if k=="部分試し刷り":
+                import printcad_jig
+                printcad_jig.dialog(self,d,sel,k)
+                return
+            if k=="重なり確認":
+                import printcad_jig
+                printcad_jig.overlap(self,objs)
                 return
             if k=="干渉チェック":
                 hits=M.collisions(objs)
                 report="\n".join(f"{left} と {right}　{v:.6g} mm³" for left,right,v in hits)
                 Q.QMessageBox.information(self,k,"重なりを検出（最大8組）\n"+report if hits else
                     f"選択した {len(objs)} 部品内で、体積を持つ重なりは見つかりませんでした。")
-                return
-            if k=="次の加工":
-                self.guide.suggest()
                 return
             if k=="分割STL出力":
                 folder=Q.QFileDialog.getExistingDirectory(self,"出力先を選択")
@@ -729,14 +958,7 @@ class Panel(Q.QDockWidget):
             if k=="定規":
                 Q.QMessageBox.information(self,k,T.measure(sel))
                 return
-            if k in ("STL出力","Bambu Studio"):
-                if any(not M.inside(o.Shape) for o in objs):
-                    if Q.QMessageBox.question(self,k,"造形範囲外です。出力しますか？",
-                            Q.QMessageBox.Yes|Q.QMessageBox.No,Q.QMessageBox.No)!=Q.QMessageBox.Yes:
-                        return
-                if k=="Bambu Studio":
-                    self.bambu(objs)
-                    return
+            if k=="STL出力":
                 path = Q.QFileDialog.getSaveFileName(self,k,"PrintCAD.stl","STL (*.stl)")[0]
                 if path:
                     M.export(objs,path if path.lower().endswith(".stl") else path+".stl")
@@ -746,7 +968,23 @@ class Panel(Q.QDockWidget):
             result = a
             more = []
             offset = [("中心から X",0,-10000),("中心から Y",0,-10000)]
-            if k=="2部品を再配置":
+            if k in ("材料の受け台","穴あけ定規","治具の再編集","穴位置を転写"):
+                import printcad_jig
+                result=printcad_jig.dialog(self,d,sel,k)
+            elif k=="固定・補強":
+                import printcad_machining
+                result=printcad_machining.dialog(self,d,sel,True)
+            elif k=="写真から作図":
+                import printcad_paint
+                result=printcad_paint.dialog(self,d,[],photo=True)
+            elif k in ("すき間加工","すき間見本"):
+                import printcad_fit
+                result,more=printcad_fit.dialog(self,d,objs if k=="すき間加工" else [],marked=k=="すき間見本")
+            elif k=="加工履歴":
+                result=Finish.history(self,d,a)
+            elif k=="スケッチ再編集":
+                result=Finish.repaint(self,d,a)
+            elif k=="2部品を再配置":
                 T.arrange_pair(*objs)
                 M.check_export(objs)
                 more=[objs[1]]
@@ -760,6 +998,22 @@ class Panel(Q.QDockWidget):
                 if k in ("規格スペーサー","平座金"):
                     fields[0]=("外径",max(fields[0][1],Templates.SIZES[size]+4),.01)
                 result=Templates.build(d,k,self.ask(k,fields),size)
+            elif k in ("専用加工","溝・レール"):
+                import printcad_machining
+                result=printcad_machining.dialog(self,d,sel,slide=k=="溝・レール")
+            elif k=="部品ライブラリ":
+                import printcad_library
+                result=printcad_library.dialog(self,d,objs)
+            elif k=="はめ合い調整":
+                import printcad_fit
+                result,more=printcad_fit.dialog(self,d,objs)
+            elif k=="ペイントスケッチ":
+                import printcad_paint
+                if a and len(sel)==1 and Finish.chain(a)[1] and hasattr(Finish.chain(a)[0],"PaintData") and (
+                    not sel[0].SubElementNames or self.choose("ペイントスケッチの操作",["スケッチ再編集","この面に新しく描く"])==0):
+                    result=Finish.repaint(self,d,a)
+                else:
+                    result=printcad_paint.dialog(self,d,sel)
             elif k in ("輪郭を立体化","写真の浮き彫り"):
                 result=ImageTools.dialog(self,d,k=="写真の浮き彫り")
             elif k=="自動分割":
@@ -775,17 +1029,18 @@ class Panel(Q.QDockWidget):
                 mode=4 if k=="面を合わせる" else self.choose("固定側 → 移動側",["頂点・辺の中点・面の中心","立体の中心","外接箱の最小点","外接箱の最大点"])
                 result=ViewTools.snap(sel,mode)
             elif k=="ケースと蓋":
-                fields = [("外幅",80,1),("外奥行",55,1),("本体高さ",25,1),("肉厚・蓋厚",2,0.1),("片側すき間",0.25,0)]
+                from printcad_fit import default_gap
+                fields = [("外幅",80,1),("外奥行",55,1),("本体高さ",25,1),("肉厚・蓋厚",2,0.1),("片側すき間",default_gap(),0)]
                 result,lid = T.case_pair(d,*self.ask(k,fields))
                 more.append(lid)
             elif k=="空洞化":
                 result = T.hollow(a,self.ask(k,[("壁・底厚",2,0.1)])[0])
             elif k=="磁石穴":
-                result = T.pocket(a,sel[0].SubObjects[0],*self.ask(k,[("直径",6.2,0.1),("深さ",2.1,0.1)]+offset))
+                result = Holes.apply_pattern(a,sel[0].SubObjects[0],T.pocket,self.ask(k,[("直径",6.2,0.1),("深さ",2.1,0.1)]+offset))
             elif k=="ネジ通し穴":
                 sizes = [2,2.5,3,4,5,6,8,10]
                 size = sizes[self.choose(k,["M%g" % v for v in sizes])]
-                result = M.hole(a,sel[0].SubObjects[0],*self.ask(k,[("穴径（実測で調整）",size+0.4,0.1)]+offset))
+                result = Holes.apply_pattern(a,sel[0].SubObjects[0],M.hole,self.ask(k,[("穴径（実測で調整）",size+0.4,0.1)]+offset))
             elif k=="文字入れ":
                 text,ok = Q.QInputDialog.getText(self,k,"文字（水平な上面）")
                 if not ok:
@@ -806,11 +1061,11 @@ class Panel(Q.QDockWidget):
                     raise ValueError("間隔を指定してください")
                 more = T.pattern(a,circular,*values)
             elif k=="面取り":
-                r = self.ask(k,[("幅",1,0.01)])[0]
-                result = d.addObject("Part::Chamfer","Chamfer")
-                result.Base = a
-                result.Edges = [(int(key[4:]),r,r) for key in sel[0].SubElementNames]
-                a.Visibility = False
+                result=Finish.finish_edges(self,d,a,sel[0].SubElementNames,k)
+            elif k in M.PROFILES:
+                result=M.make_profile(d,k,self.ask(k,M.profile_fields(k)))
+            elif k=="寸法変更" and M.profile_name(a):
+                M.resize_profile(a,self.ask(k,M.profile_fields(M.profile_name(a),a)))
             elif k in types or k=="寸法変更":
                 kind = types[k] if k in types else a.TypeId
                 fields = []
@@ -843,15 +1098,14 @@ class Panel(Q.QDockWidget):
                 result = M.combine(a,objs[1],k=="くり抜き")
             elif k=="面を伸縮":
                 M.stretch(a,sel[0].SubObjects[0],self.ask(k,[("外向き（負で縮小）",5,-10000)])[0])
+            elif k=="面に穴":
+                fields=[("直径",5,.01),("深さ",5,.01),("面の中心から横",0,-10000),("面の中心から縦",0,-10000)]
+                result=Holes.apply_pattern(a,sel[0].SubObjects[0],T.face_hole,self.ask(k,fields))
             elif k=="貫通穴":
                 values = self.ask(k,[("直径",5,0.01),("立体中心から X",0,-10000),("立体中心から Y",0,-10000)])
-                result = M.hole(a,sel[0].SubObjects[0],*values)
+                result = Holes.apply_pattern(a,sel[0].SubObjects[0],M.hole,values)
             elif k=="角丸":
-                r = self.ask(k,[("半径",2,0.01)])[0]
-                result = d.addObject("Part::Fillet","Round")
-                result.Base = a
-                result.Edges = [(int(key[4:]),r,r) for key in sel[0].SubElementNames]
-                a.Visibility = False
+                result=Finish.finish_edges(self,d,a,sel[0].SubElementNames,k)
             d.recompute()
             if not result.isValid() or result.Shape.isNull() or not result.Shape.Solids or not result.Shape.isValid():
                 raise ValueError("形状を作成できません。寸法や選択を確認してください。")
@@ -864,7 +1118,7 @@ class Panel(Q.QDockWidget):
             Gui.Selection.addSelection(result)
             for obj in more:
                 Gui.Selection.addSelection(obj)
-            if k in types or more or k in Templates.TEMPLATES or k in ("輪郭を立体化","写真の浮き彫り"):
+            if k in types or k in M.PROFILES or more or k in Templates.TEMPLATES or k in ("輪郭を立体化","写真の浮き彫り","ペイントスケッチ","部品ライブラリ","はめ合い調整","材料の受け台","穴あけ定規","穴位置を転写","すき間見本","写真から作図"):
                 self.refresh()
                 view.viewAxonometric()
                 view.fitAll()
@@ -874,8 +1128,11 @@ class Panel(Q.QDockWidget):
             if transaction:
                 d.abortTransaction()
                 d.recompute()
+            if isinstance(err,InterruptedError) and k in Holes.HOLES and sel:
+                if not self.selection():
+                    Gui.Selection.addSelection(a,sel[0].SubElementNames[0])
+                self.refresh()
             if not isinstance(err,InterruptedError):
-                self.guide.failure(k,str(err))
                 Q.QMessageBox.warning(self,"PrintCAD",str(err))
 
 def start():
@@ -885,41 +1142,72 @@ def start():
     main = Gui.getMainWindow()
     panel = Panel(main)
     panel.hiddenItems = []
-    for w in main.findChildren(Q.QToolBar)+main.findChildren(Q.QDockWidget):
+    panel.shownBars=[]
+    current=panel
+    def bars():
+        if panel is not current:
+            return
+        for bar in main.findChildren(Q.QToolBar):
+            if bar.parent()!=main:
+                continue
+            if bar.objectName() in ("File","Edit","Workbench","View"):
+                if bar.isHidden():
+                    panel.shownBars.append(bar)
+                    bar.show()
+            elif bar.isVisible() and bar.objectName() in ("Structure","Help","Individual Views","Clipboard","Macro"):
+                if bar not in panel.hiddenItems:
+                    panel.hiddenItems.append(bar)
+                bar.hide()
+    bars()
+    for w in main.findChildren(Q.QDockWidget):
         if w.parent()!=main or not w.isVisible() or w==panel:
             continue
-        if isinstance(w,Q.QToolBar) and not w.findChildren(Q.QComboBox):
-            panel.hiddenItems.append(w)
-            w.hide()
-        elif w.objectName() in ("Combo View","Tree view","Property view"):
+        if w.objectName() in ("Combo View","Tree view","Property view"):
             panel.hiddenItems.append(w)
             w.hide()
     main.addDockWidget(C.Qt.LeftDockWidgetArea,panel)
-    main.addDockWidget(C.Qt.RightDockWidgetArea,panel.guide)
     panel.show()
-    panel.guide.setVisible(not panel.compact)
     def settle():
-        if panel is None:
+        if panel is not current:
             return
         for dock in main.findChildren(Q.QDockWidget):
-            if dock is not panel and dock is not panel.guide and dock.isVisible() and main.dockWidgetArea(dock)==C.Qt.LeftDockWidgetArea and dock.objectName() in ("Combo View","Tree view","Property view","Tasks","Task panel","Model"):
+            if dock is not panel and dock.isVisible() and main.dockWidgetArea(dock)==C.Qt.LeftDockWidgetArea and dock.objectName() in ("Combo View","Tree view","Property view","Tasks","Task panel","Model"):
                 if dock not in panel.hiddenItems:
                     panel.hiddenItems.append(dock)
                 dock.hide()
-        main.resizeDocks([panel,panel.guide],[332,342],C.Qt.Horizontal)
+        bars()
+        main.resizeDocks([panel],[332],C.Qt.Horizontal)
     C.QTimer.singleShot(100,settle)
+    # FreeCAD restores global bars after the workbench activation callback.
+    panel.barTimer=C.QTimer(panel)
+    retries=iter(range(4))
+    def finish_bars():
+        bars()
+        if next(retries,None) is None:
+            current.barTimer.stop()
+    panel.barTimer.timeout.connect(finish_bars)
+    panel.barTimer.start(250)
 
 def stop():
     global panel
     if panel:
+        Gui.Selection.removeObserver(panel)
+        panel.selectionTimer.stop()
         panel.timer.stop()
-        panel.guide.cancel()
-        Gui.getMainWindow().removeDockWidget(panel.guide)
-        panel.guide.deleteLater()
-        panel.overlay.hide()
-        panel.overlay.deleteLater()
+        panel.barTimer.stop()
+        panel.editor.close()
+        panel.gridBox.hide()
+        panel.gridBox.deleteLater()
         panel.detach()
+        panel.highlighting.clear()
         panel.measurements.update(None,None)
+        for tag in panel.measurements.labels:
+            tag.deleteLater()
+        for bar in panel.shownBars:
+            try:
+                bar.hide()
+            except RuntimeError:
+                pass
         for w in panel.hiddenItems:
             try:
                 w.show()
@@ -930,3 +1218,32 @@ def stop():
         panel = None
 
 
+
+
+class ContextAction:
+    def __init__(self,name):
+        self.name=name
+
+    def GetResources(self):
+        return {"MenuText":self.name,"ToolTip":HELP.get(self.name,self.name)}
+
+    def Activated(self):
+        if panel:
+            panel.refresh()
+            if self.name=="プロパティ":
+                panel.editor.open_properties()
+            elif self.name in panel.context_ops:
+                panel.run(self.name)
+
+
+def register_context():
+    names=list(dict.fromkeys(["プロパティ","半透明","断面"]+[name for _,_,group in groups for name in group]))
+    new=["加工履歴","スケッチ再編集","印刷チェック"]+[k for _,tab,keys in groups if tab=="治具" for k in keys]
+    names=[n for n in names if n not in new]+new
+    for i,name in enumerate(names):
+        key=f"PrintCAD_Selection_{i}"
+        Gui.addCommand(key,ContextAction(name))
+        context_ids[name]=key
+
+
+context_ids={}

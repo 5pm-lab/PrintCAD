@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+  <title>PrintCAD</title>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="#103444"/>
+  <path d="M9 33l23 11 23-11v11L32 56 9 44Z" fill="#24b5a1"/>
+  <path d="M32 44l23-11v11L32 56Z" fill="#148477"/>
+  <path d="M9 26l23 11 23-11v5L32 42 9 31Z" fill="#8aedcf"/>
+  <path d="M9 21L32 9l23 12-23 12Z M21 21l11 5.5L43 21l-11-5.5Z" fill-rule="evenodd" fill="#ffbf5c"/>
+</svg>

@@ -2,9 +2,43 @@
 import math
 from itertools import product
 import Part
-from printcad_core import V,combine
-from printcad_plan import valid
+from printcad_core import V,combine,bed_size,inside
+from printcad_core import valid
 import FreeCAD as App
+
+
+def preflight(shape):
+    b=shape.BoundBox
+    report=[f"外寸　{b.XLength:.2f} × {b.YLength:.2f} × {b.ZLength:.2f} mm",
+            f"立体　{len(shape.Solids)} 個　"+("形状は有効" if shape.isValid() and shape.Solids else "形状を確認してください")]
+    w,d=bed_size()
+    report.append(f"ベッド　{w:g} × {d:g} mm（高さは判定対象外）")
+    if b.XLength>w+1e-5 or b.YLength>d+1e-5:
+        report.append("ベッド寸法を超えます。向きや分割を確認してください。")
+    elif not inside(shape):
+        report.append("ベッドからはみ出しています。配置を確認してください。")
+    try:
+        count,warnings=inspect_walls(shape,1.2)
+        report.append(f"肉厚　{count} 点を測定、1.2 mm 未満の候補 {len(warnings)} 面")
+        if warnings:
+            report.append("薄い候補　"+"、".join(f"面{i}（{v:.2f} mm）" for i,v in sorted(warnings,key=lambda x:x[1])[:5]))
+    except Exception:
+        report.append("肉厚　測定できませんでした。")
+    over=[]
+    for i,f in enumerate(shape.Faces,1):
+        if f.BoundBox.ZMax<=b.ZMin+.001:
+            continue
+        u,v,s,t=f.ParameterRange
+        try:
+            if any(f.normalAt(u+(v-u)*a,s+(t-s)*c).z<-.707106 and
+                   f.isInside(f.valueAt(u+(v-u)*a,s+(t-s)*c),1e-6,True)
+                   for a,c in product((.15,.5,.85),repeat=2)):
+                over.append(i)
+        except Exception:
+            continue
+    report.append(f"下向きの面（約45°以上）　{len(over)} 面"+("　面"+", ".join(map(str,over[:8])) if over else ""))
+    report.append("現在の向きでの部分測定です。サポートの要否と薄い壁はスライサーで確認してください。")
+    return "\n".join(report)
 
 
 def inspect_walls(shape,limit):
@@ -114,7 +148,7 @@ def join(doc,left,right,axis,limits,diam,depth,clearance,kind):
 
 
 def split(a,limit=175,kind=0,diam=4,depth=5,gap=.2):
-    if not 10<=limit<=180 or kind not in (0,1,2,3) or diam<1 or depth<1 or gap<0:
+    if not 10<=limit<=10000 or kind not in (0,1,2,3) or diam<1 or depth<1 or gap<0:
         raise ValueError("分割寸法を確認してください。")
     doc=a.Document
     b=a.Shape.BoundBox

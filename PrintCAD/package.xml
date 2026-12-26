@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>PrintCAD</name>
+  <description>Japanese workbench for designing 3D-printable parts, jigs and enclosures.</description>
+  <icon>PrintCAD.svg</icon>
+  <version>1.0.0-rc.12</version>
+  <date>2026-12-26</date>
+  <maintainer>5PM Lab</maintainer>
+  <license file="LICENSE">MIT</license>
+  <url type="repository" branch="main">https://github.com/5pm-lab/PrintCAD</url>
+  <url type="bugtracker">https://github.com/5pm-lab/PrintCAD/issues</url>
+  <content>
+    <workbench>
+      <name>PrintCAD</name>
+      <classname>PrintCADWorkbench</classname>
+      <subdirectory>./</subdirectory>
+      <icon>PrintCAD.svg</icon>
+    </workbench>
+  </content>
+</package>

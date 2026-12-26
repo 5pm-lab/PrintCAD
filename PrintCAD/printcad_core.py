@@ -6,6 +6,15 @@ V = App.Vector
 dims = {"Part::Box": ("Length","Width","Height"), "Part::Cylinder": ("Radius","Height"),
         "Part::Sphere": ("Radius",)}
 
+def bed_size():
+    prefs=App.ParamGet("User parameter:BaseApp/Preferences/PrintCAD")
+    values=[prefs.GetFloat(k,180.0) for k in ("BedWidth","BedDepth")]
+    return tuple(v if 1<=v<=10000 else 180.0 for v in values)
+
+def bed_center():
+    w,d=bed_size()
+    return V(w/2,d/2,0)
+
 def center(o):
     return o.Shape.BoundBox.Center
 
@@ -33,7 +42,51 @@ def make(doc, kind, values):
     resize(o, values)
     doc.recompute()
     b = o.Shape.BoundBox
-    shift(o, V(90-b.Center.x,90-b.Center.y,-b.ZMin))
+    shift(o, bed_center()-V(b.Center.x,b.Center.y,b.ZMin))
+    return o
+
+PROFILES={"正多角柱":("辺の数","外接円の直径","高さ"),"長円柱":("全長","幅","高さ")}
+
+def profile_name(o):
+    if o is not None and o.TypeId=="Part::Prism":
+        return "正多角柱"
+    if o is not None and o.TypeId=="Part::Feature" and hasattr(o,"PrintCADObround"):
+        return "長円柱"
+
+def profile_fields(name,o=None):
+    if name=="正多角柱":
+        values=(o.Polygon,o.Circumradius.Value*2,o.Height.Value) if o else (6,40,20)
+    else:
+        values=tuple(o.PrintCADObround) if o else (60,20,10)
+    return [(k,v,.01) for k,v in zip(PROFILES[name],values)]
+
+def resize_profile(o,values):
+    a,b,h=values
+    if min(values)<=0:
+        raise ValueError("寸法は正の値にしてください。")
+    if o.TypeId=="Part::Prism":
+        o.Polygon,o.Circumradius,o.Height=int(a),b/2,h
+        return
+    if a<=b:
+        raise ValueError("全長は幅より大きくしてください。同じ場合は円柱を使います。")
+    r=b/2
+    x=(a-b)/2
+    p,q,s,t=V(-x,-r,0),V(x,-r,0),V(x,r,0),V(-x,r,0)
+    wire=Part.Wire([Part.makeLine(p,q),Part.Arc(q,V(x+r,0,0),s).toShape(),
+                    Part.makeLine(s,t),Part.Arc(t,V(-x-r,0,0),p).toShape()])
+    shape=Part.Face(wire).extrude(V(0,0,h))
+    shape.Placement=o.Placement
+    o.Shape=shape
+    o.PrintCADObround=V(a,b,h)
+
+def make_profile(doc,name,values):
+    o=doc.addObject("Part::Prism" if name=="正多角柱" else "Part::Feature","ProfileSolid")
+    if name=="長円柱":
+        o.addProperty("App::PropertyVector","PrintCADObround","PrintCAD","全長・幅・高さ（mm）",1)
+    o.Label=name
+    resize_profile(o,values)
+    o.Placement=App.Placement(bed_center(),App.Rotation())
+    doc.recompute()
     return o
 
 def stretch(o, face, amount):
@@ -71,7 +124,8 @@ def hole(a, face, diameter, x,y):
 
 def inside(shape):
     b = shape.BoundBox
-    return min(b.XMin,b.YMin,b.ZMin)>=-1e-5 and max(b.XMax,b.YMax,b.ZMax)<=180.00001
+    w,d=bed_size()
+    return min(b.XMin,b.YMin)>=-1e-5 and b.XMax<=w+1e-5 and b.YMax<=d+1e-5
 
 def collisions(objects):
     """Positive-volume intersections only. Tangency does not count."""
@@ -109,3 +163,8 @@ def export(objects,path):
     if not mesh.CountFacets or not mesh.isSolid():
         raise ValueError("閉じたメッシュを生成できません。隣接する部品は個別に出力してください。")
     mesh.write(path)
+
+
+def valid(obj):
+    if not obj.isValid() or obj.Shape.isNull() or not obj.Shape.Solids or not obj.Shape.isValid():
+        raise ValueError("加工に失敗しました。寸法・重なりを確認してください。")

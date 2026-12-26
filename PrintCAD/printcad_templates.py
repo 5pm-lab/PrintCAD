@@ -1,5 +1,6 @@
 """Templates built only from native Part primitives and boolean operations."""
 import FreeCAD as App
+from printcad_core import bed_center
 import Part
 from printcad_core import V,combine,shift
 from printcad_print import block
@@ -107,5 +108,5 @@ def build(doc,k,args,nominal="M3"):
     doc.recompute()
     o.Label=k
     b=o.Shape.BoundBox
-    shift(o,V(90-b.Center.x,90-b.Center.y,-b.ZMin))
+    shift(o,bed_center()-V(b.Center.x,b.Center.y,b.ZMin))
     return o

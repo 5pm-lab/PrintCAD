@@ -34,7 +34,6 @@ QPushButton:focus,QToolButton:focus,QLineEdit:focus,QPlainTextEdit:focus,QComboB
 QLineEdit,QPlainTextEdit,QComboBox,QDoubleSpinBox,QSpinBox {color:#193446;background:white;border:1px solid #cbd8e1;border-radius:7px;padding:5px 7px;selection-background-color:#097970;selection-color:white;}
 QComboBox,QLineEdit,QDoubleSpinBox,QSpinBox {min-height:22px;}
 QComboBox QAbstractItemView {background:white;selection-background-color:#d9f2ef;selection-color:#124c49;}
-QPlainTextEdit#conversation {background:#ffffff;border:1px solid #e0e7ed;padding:9px;}
 QCheckBox {spacing:6px;font-size:12px;min-height:20px;}
 QScrollArea {border:none;background:transparent;}
 QScrollBar:vertical {width:8px;background:transparent;margin:1px;}
@@ -44,6 +43,9 @@ QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transpar
 QToolTip {color:#fff;background:#233a49;padding:5px;border:0;}
 """
 PATHS={
+"slide":"M2 4h6l-2 5h12l-2-5h6v8H2Z M2 21v-3h6l-2-4h12l-2 4h6v3Z",
+"prism":"M3 6l9-4 9 4v12l-9 4-9-4Z M3 6l9 4 9-4 M12 10v12",
+"obround":"M7 4h10a5 5 0 0 1 0 10H7a5 5 0 0 1 0-10Z M2 9v6a5 5 0 0 0 5 5h10a5 5 0 0 0 5-5V9",
 "cube":"M12 2 22 7 12 12 2 7Z M2 7v10l10 5 10-5V7 M12 12v10",
 "cyl":"M4 6a8 3.7 0 1 0 16 0 8 3.7 0 1 0-16 0 M4 6v12a8 3.7 0 0 0 16 0V6",
 "ball":"M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0 M2 12c4 5 16 5 20 0M12 2c-6 3-6 17 0 20",
@@ -56,7 +58,6 @@ PATHS={
 "copy":"M8 8h13v13H8zM15 5V3H3v12h2",
 "rotate":"M4 11a8 8 0 1 1 2 7 M4 5v6h6",
 "star":"M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z",
-"ai":"M10 3q0 9 8 9-8 0-8 9 0-9-8-9 8 0 8-9Z M19 2v6M16 5h6",
 "print":"M6 8V3h12v5 M6 17H3V8h18v9h-3M6 13h12v8H6z",
 "img":"M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M15 8h1",
 "align":"M3 3v18M7 5h14v5H7zM7 14h9v5H7z",
@@ -82,13 +83,65 @@ PATHS={
 "wave":"M3 17l5-9 4 5 4-10 5 14M3 21h18",
 "target":"M4 12a8 8 0 1 1 16 0 8 8 0 1 1-16 0 M12 1v6M12 17v6M1 12h6M17 12h6"
 }
-SYMBOLS={"四角柱":"cube","円柱":"cyl","球":"ball","ケースと蓋":"case","寸法変更":"size",
+SYMBOLS={"溝・レール":"slide","正多角柱":"prism","長円柱":"obround","四角柱":"cube","円柱":"cyl","球":"ball","ケースと蓋":"case","寸法変更":"size",
 "規格スペーサー":"bolt","電池トレー":"tray","仕切りトレー":"tray","積み重ね箱":"layers","L字金具":"bracket",
 "取付プレート":"plate","ベアリングホルダー":"bolt","円形複製":"array","写真の浮き彫り":"wave","ネジ通し穴":"bolt",
 "複製":"copy","回転":"rotate","移動":"move","角丸":"round","面取り":"bevel","文字入れ":"text",
-"モデル分析":"search","定規":"ruler","全体表示":"fit","スナップ":"target","操作履歴":"history",
-"自動分割":"split","Bambu Studio":"print","プロンプト集":"book","次の加工":"ai","肉厚チェック":"ruler",
+"モデル分析":"search","定規":"ruler","全体表示":"fit","スナップ":"target","操作履歴":"history","加工履歴":"history","スケッチ再編集":"paint","印刷チェック":"search",
+"自動分割":"split","肉厚チェック":"ruler",
 "別版を保存":"download","面を伸縮":"size","くり抜き":"hole","空洞化":"case","合体":"plus"}
+PATHS.update({
+    "library":"M3 4h5v16H3zM9 4h4v16H9zM15 6l4-1 3 14-4 1zM3 9h5M9 15h4",
+    "machine":"M6 2h12v5l-4 4v3l-2 3-2-3v-3L6 7zM3 14v7h18v-7M7 7h10",
+    "clearance":"M3 4h5v16H3zM16 4h5v16h-5zM10 12h4M11 10l-2 2 2 2M13 10l2 2-2 2",
+    "paint":"M3 3h8v8H3zM3 15h5v6H3zM14 3h6v4M11 21l1-5 8-8 3 3-8 8zM18 10l3 3",
+    "pen":"M4 15 16 3l5 5L9 20l-6 1zM13 6l5 5M4 15l5 5",
+    "eraser":"M3 14 14 3l7 7-10 10H9zM8 9l7 7M10 20h11",
+    "rectangle":"M3 5h18v14H3z",
+    "circle":"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 12h.1",
+    "line":"M6 18 18 6M2 17h5v5H2zM17 2h5v5h-5z",
+    "bucket":"M3 12 13 2l8 8-10 10H9zM5 13h13M3 3l9 9M20 15q-5 6 0 6t0-6z",
+    "region":"M3 8V3h5M12 3h3M19 3h2v5M3 12v3M3 19v2h5M12 12l10 4-5 1-1 5z",
+    "guide":"M2 19h4M10 19h4M18 19h4M5 22v-5M5 13V9M5 5V2M10 14l3-3M16 8l4-4",
+    "redo":"M15 4l6 6-6 6M21 10H10q-7 0-7 9",
+    "trash":"M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
+    "extrude":"M2 13l10 5 10-5v4l-10 5-10-5zM12 18v4M2 13l5-3M22 13l-5-3M12 13V2M8 6l4-4 4 4",
+    "drill":"M3 7h6v11H3zM15 7h6v11h-6zM12 2v20M9 19l3 3 3-3",
+    "magnet":"M4 3h5v11a3 3 0 0 0 6 0V3h5v11a8 8 0 0 1-16 0zM4 8h5M15 8h5",
+    "overlap":"M3 3h12v12H3zM9 9h12v12H9zM10 14l4-4",
+    "aligncenter":"M12 2v20M3 5h18v5H3zM6 14h12v5H6z",
+    "arrayline":"M2 7h4v10H2zM10 7h4v10h-4zM18 7h4v10h-4z",
+    "bed":"M2 20h20M6 4h12v10H6zM9 14l3 3 3-3",
+    "stand":"M3 13h18v8H3zM7 13V3h3v10M15 13V6h3v7",
+    "pipe":"M2 20h20M4 20V11a8 8 0 0 1 16 0v9M8 20v-9a4 4 0 0 1 8 0v9",
+    "washer":"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+    "battery":"M4 5h16v16H4zM8 2v3M16 2v3M12 5v16M6 10h4M8 8v4M14 16h4",
+    "wall":"M3 3h5v18H3zM16 3h5v18h-5zM8 12h8M11 9l-3 3 3 3M13 9l3 3-3 3",
+    "splitfile":"M3 4h6v9H3zM15 4h6v9h-6zM12 12v10M8 18l4 4 4-4",
+    "pocket":"M3 4h5v10h8V4h5v16H3zM12 2v8M10 8l2 2 2-2",
+    "pointer":"M4 3l16 9-7 1 5 7-3 2-5-7-4 6z",
+})
+PATHS.update({
+    "jigTray":"M2 8l10-5 10 5v8l-10 5-10-5z M2 8l10 5 10-5 M12 13v8 M6 8l6-3 6 3-6 3z",
+    "jigAngle":"M3 4h5v11h13v5H3z M11 5h9v7h-9z",
+    "jigV":"M2 10h4l6 6 6-6h4v10H2z M17 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0z",
+    "jigWedge":"M2 19l15-13v13z M17 6l5 2v9l-5 2 M7 19a5 5 0 0 0-1-3",
+    "jigGuide":"M2 6h20v12H2z M7.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M19.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+})
+SYMBOLS.update({
+    "材料の受け台":"jigTray","穴あけ定規":"jigGuide","写真から作図":"img","治具の再編集":"paint",
+    "穴位置を転写":"pocket","固定・補強":"machine","すき間加工":"clearance","重なり確認":"overlap",
+    "部分試し刷り":"splitfile","すき間見本":"ruler",
+    "部品ライブラリ":"library","はめ合い調整":"clearance","専用加工":"machine",
+    "ペイントスケッチ":"paint","輪郭を立体化":"img","工具スタンド":"stand","パイプ固定具":"pipe",
+    "電池トレー":"battery","平座金":"washer","基板用ボス":"cyl","ベアリングホルダー":"washer",
+    "貫通穴":"drill","面に穴":"pocket","磁石穴":"magnet","干渉チェック":"overlap","肉厚チェック":"wall",
+    "位置合わせ":"align","面を合わせる":"align","中心を揃える":"aligncenter","2部品を再配置":"move",
+    "マウスで移動":"pointer","ベッドに置く":"bed","等間隔複製":"arrayline","分割STL出力":"splitfile","STL出力":"download",
+    "ペン":"pen","消しゴム":"eraser","四角":"rectangle","円":"circle","直線":"line","補助線":"guide",
+    "塗りつぶし":"bucket","範囲":"region","元に戻す":"undo","やり直す":"redo","削除":"trash",
+    "立体化":"extrude","立体を更新":"extrude","追加":"plus"
+})
 CACHE={}
 def icon(key,color="#117a70"):
     key=SYMBOLS.get(key,key)
@@ -124,25 +177,19 @@ class Measure(Q.QDoubleSpinBox):
     def textFromValue(self,value):
         return self.locale().toString(value,"f",3).rstrip("0").rstrip(self.locale().decimalPoint())
 
-def title(dock,assistant=False):
+def title(dock):
     w=Q.QFrame()
     w.setObjectName("top")
     row=Q.QHBoxLayout(w)
     row.setContentsMargins(14,9,12,9)
     logo=Q.QLabel()
-    logo.setPixmap(icon("ai" if assistant else "cube").pixmap(25,25))
+    from pathlib import Path
+    mark=G.QIcon(str(Path(__file__).with_name("PrintCAD.svg")))
+    logo.setPixmap((mark if not mark.isNull() else icon("cube")).pixmap(28,28))
     row.addWidget(logo)
-    row.addWidget(label("AI アシスタント" if assistant else "PrintCAD  0.9.2","brand"))
+    row.addWidget(label("PrintCAD  1.0.0-rc.12","brand"))
     row.addStretch()
-    if assistant:
-        close=button("","nav","close")
-        close.setFixedWidth(32)
-        close.setToolTip("閉じる")
-        close.setAccessibleName("閉じる")
-        close.clicked.connect(dock.hide)
-        row.addWidget(close)
-    else:
-        row.addWidget(label("A1 mini   /   PLA"))
+    row.addWidget(label("単位  mm"))
     dock.setTitleBarWidget(w)
 
 def frame(role,layout=Q.QVBoxLayout,pad=10):

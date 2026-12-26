@@ -9,7 +9,6 @@ import printcad_ui as U
 from PIL import Image,ImageDraw
 p=U.panel
 q=U.Q
-g=p.guide
 d=A.newDocument()
 G.updateGui()
 def fail(*a): raise AssertionError(a[-1])
@@ -110,20 +109,6 @@ case=run("ケースと蓋")
 select(case)
 p.refresh()
 assert "設計肉厚" in U.Review.analyze(case)
-g.share.setChecked(True)
-assert "設計肉厚" in g.question()
-g.failure("四角柱","不正")
-g.repair.click()
-assert "不正" in g.input.toPlainText()
-g.suggest()
-assert g.mode.currentIndex()==0
-def choose():
-    dlg=q.QApplication.activeModalWidget()
-    dlg.findChild(q.QLineEdit).setText("台座")
-    dlg.accept()
-U.C.QTimer.singleShot(200,choose)
-U.Review.library(g)
-assert "台座" in g.input.toPlainText()
 print("review PASS",flush=True)
 d.saveAs(os.path.join(A.getUserAppDataDir(),"Verified09.FCStd"))
 G.activateWorkbench("PartWorkbench")

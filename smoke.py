@@ -7,6 +7,8 @@ faulthandler.dump_traceback_later(150,exit=True)
 Gui.showMainWindow()
 print("GUI ready",flush=True)
 Gui.getMainWindow().setWindowOpacity(0)
+Gui.getMainWindow().showNormal()
+Gui.getMainWindow().resize(1440,900)
 if "--installed" not in sys.argv:
     sys.path.insert(0,os.path.abspath("PrintCAD"))
 import printcad_ui as ui
@@ -31,21 +33,63 @@ p = ui.panel
 print(ui.__file__,flush=True)
 assert p is not None and hasattr(p,"handles")
 print("python",App.getHomePath(),flush=True)
-p.guide.mode.setCurrentIndex(0)
-p.guide.cards[0].click()
-assert "内寸" in p.guide.question()
-p.guide.reset()
 def run(k,*values):
     p.refresh()
     assert p.buttons[k].isEnabled(),k
     p.ask = lambda *args:list(values)
+    if k in ("角丸","面取り"):
+        def confirm_edge():
+            dlg=Q.QApplication.activeModalWidget()
+            dlg.findChild(Q.QDoubleSpinBox).setValue(values[0])
+            ok=dlg.findChild(Q.QDialogButtonBox).button(Q.QDialogButtonBox.Ok)
+            if ok.isEnabled():
+                ok.click()
+            else:
+                dlg.reject()
+        ui.C.QTimer.singleShot(150,confirm_edge)
     p.run(k)
+    if k in ("角丸","面取り"):
+        result=Gui.Selection.getSelection()[0]
+        assert result.isValid() and result.Edges[0][1]==values[0],k
     print(k,flush=True)
     return Gui.Selection.getSelection()[0]
 def select(o,sub=""):
     Gui.Selection.clearSelection()
     Gui.Selection.addSelection(o,sub)
 a=run("四角柱",40,30,10)
+if "--bed" in sys.argv:
+    del p.ask
+    for term,widget in (("ベッド",p.bed_button),("使い方",p.help_button),("初級",p.level)):
+        p.search.setText(term)
+        assert not widget.isHidden() and p.empty.isHidden(),term
+    p.search.clear()
+    assert p.help_button.isHidden()
+    p.switch("便利")
+    assert not p.help_button.isHidden() and not p.bed_button.isHidden()
+    ui.C.QTimer.singleShot(150,lambda:Q.QApplication.activeModalWidget().reject())
+    p.help_button.click()
+    assert len(d.Objects)==1
+    def set_dimensions():
+        dlg=Q.QApplication.activeModalWidget()
+        x,y=dlg.findChildren(Q.QDoubleSpinBox)
+        x.setValue(250.5)
+        y.setValue(120)
+        dlg.accept()
+    ui.C.QTimer.singleShot(100,set_dimensions)
+    p.bed_button.click()
+    assert ui.M.bed_size()==(250.5,120)
+    assert a.Shape.BoundBox.Center.x==90
+    b=run("四角柱",250.5,120,300)
+    assert ui.M.inside(b.Shape)
+    assert b.Shape.BoundBox.Center.y==60
+    assert not ui.M.inside(ui.T.Part.makeBox(100,121,1))
+    assert "Bambu Studio" not in p.buttons
+    with tempfile.TemporaryDirectory() as t:
+        path=os.path.join(t,"sample.stl")
+        ui.M.export([b],path)
+        assert Mesh.Mesh(path).isSolid()
+    print("bed + STL PASS",flush=True)
+    os._exit(0)
 select(a,"Face1")
 run("面を伸縮",5)
 assert a.Length.Value==45
@@ -97,25 +141,38 @@ run("円形複製",4,20)
 assert len(p.selection())==4
 select(a)
 p.refresh()
+mdi=Gui.getMainWindow().findChild(Q.QMdiArea)
+mdi.setActiveSubWindow(next(s for s in mdi.subWindowList() if s.widget().inherits("Gui::View3DInventor")))
+Gui.updateGui()
+p.refresh()
 assert "直径" in p.handles[0].text()
 class Drag:
     def button(self): return ui.C.Qt.LeftButton
-    def globalPos(self): return ui.C.QPoint(self.x,0)
+    def globalPos(self): return ui.C.QPoint(self.x,self.y)
     def modifiers(self): return ui.C.Qt.NoModifier
 event=Drag()
-event.x=20
+event.x,event.y=20,0
 handle=p.handles[0]
 handle.mousePressEvent(event)
-event.x=30
+p.editor.snap.setChecked(True)
+p.gridBox.setCurrentIndex(p.gridBox.findData(2))
+event.x+=round(handle.direction[0])
+event.y+=round(handle.direction[1])
 handle.mouseMoveEvent(event)
 handle.mouseReleaseEvent(event)
-assert a.Radius.Value==5
+assert a.Radius.Value==5,a.Radius.Value
 from unittest.mock import patch
 with tempfile.TemporaryDirectory() as tmp:
-    with patch.object(ui.tempfile,"mkdtemp",return_value=tmp), patch.object(ui.subprocess,"Popen") as launch:
-        p.bambu([a])
-        exe,path=launch.call_args[0][0]
-        assert os.path.isfile(exe) and Mesh.Mesh(path).isSolid()
+    path=os.path.join(tmp,"test.stl")
+    ui.M.export([a],path)
+    assert Mesh.Mesh(path).isSolid()
+    with patch.object(p,"ask",return_value=[250.5,120]):
+        p.configure_bed()
+    assert ui.M.bed_center()==ui.V(125.25,60,0)
+    assert ui.M.inside(ui.T.Part.makeBox(250.5,120,300))
+    assert not ui.M.inside(ui.T.Part.makeBox(100,121,1))
+    with patch.object(p,"ask",return_value=[180,180]):
+        p.configure_bed()
 print("drag and export PASS",flush=True)
 p.search.setText("磁石")
 assert not p.buttons["磁石穴"].isHidden()
@@ -135,7 +192,7 @@ print("preview PASS",flush=True)
 case=run("ケースと蓋",80,55,25,2,0.25)
 select(case)
 p.refresh()
-assert p.guide.context=="solid"
+assert not hasattr(p,"guide") and "次の加工" not in p.buttons
 p.standard()
 Gui.updateGui()
 assert Gui.Selection.getSelection()[0].TypeId=="App::VarSet"

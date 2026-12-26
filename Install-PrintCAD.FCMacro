@@ -20,18 +20,33 @@ def install_printcad():
             return
         source = Path(name)
     files = ["InitGui.py","printcad_ui.py","printcad_tools.py","printcad_core.py",
-             "printcad_chat.py","printcad_bridge.py","printcad_mcp.py","printcad_plan.py",
-             "printcad_image.py","printcad_review.py","printcad_print.py","printcad_templates.py","printcad_view.py","printcad_design.py"]
+             "printcad_image.py","printcad_review.py","printcad_finish.py","printcad_jig.py","printcad_print.py","printcad_templates.py","printcad_view.py","printcad_design.py","printcad_edit.py","printcad_holes.py","printcad_guides.py",
+             "printcad_paint_model.py","printcad_paint.py","printcad_paint_extra.py",
+             "printcad_direct.py","printcad_machining.py","printcad_fit.py","printcad_library.py",
+             "printcad_reference.py","PrintCAD.svg","package.xml","LICENSE"]
     for filename in files:
         path = source/filename
-        compile(path.read_bytes(),str(path),"exec")
+        if filename.endswith(".py"):
+            compile(path.read_bytes(),str(path),"exec")
+        elif filename=="LICENSE":
+            if not path.read_bytes().strip():
+                raise ValueError("LICENSE が空です。")
+        elif filename=="package.xml":
+            from xml.etree import ElementTree
+            meta=ElementTree.parse(path).getroot()
+            if meta.findtext("{*}name")!="PrintCAD" or meta.findtext("{*}version")!="1.0.0-rc.12":
+                raise ValueError("配布ファイルの版が一致しません。ZIPを展開し直してください。")
+        else:
+            from xml.etree import ElementTree
+            if ElementTree.fromstring(path.read_bytes()).tag!="{http://www.w3.org/2000/svg}svg":
+                raise ValueError("ロゴファイルを読み込めません。")
     home = Path(App.getUserAppDataDir())
     dest = home/"Mod"/"PrintCAD"
     if dest.resolve()!=home.resolve()/"Mod"/"PrintCAD":
         raise ValueError("リンク先への上書きはできません。手動で導入してください。")
     if dest.is_symlink() or (dest.exists() and not (dest/"InitGui.py").is_file()):
         raise ValueError("既存フォルダが標準のPrintCAD構成ではありません。退避してから再試行してください。")
-    question = "PrintCAD 0.9.2 の導入先\n"+str(dest)
+    question = "PrintCAD 1.0.0-rc.12 の導入先\n"+str(dest)
     if dest.exists():
         question += "\n元のフォルダは更新前にバックアップします。"
     if Q.QMessageBox.question(parent,"PrintCAD",question,Q.QMessageBox.Yes|Q.QMessageBox.No,Q.QMessageBox.No)!=Q.QMessageBox.Yes:
@@ -43,7 +58,8 @@ def install_printcad():
         staged.mkdir()
         for filename in files:
             data=(source/filename).read_bytes()
-            compile(data,filename,"exec")
+            if filename.endswith(".py"):
+                compile(data,filename,"exec")
             (staged/filename).write_bytes(data)
             if (staged/filename).read_bytes()!=data:
                 raise IOError(filename)

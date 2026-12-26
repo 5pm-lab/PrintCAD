@@ -20,6 +20,12 @@ assert d.Result.Shape.BoundBox.XLength==90 and d.Result002.Shape.BoundBox.XLengt
 assert abs(d.Result.Shape.distToShape(d.Result002.Shape)[0]-4)<1e-6
 App.closeDocument(d.Name)
 print("sample native edit PASS",flush=True)
+import json
+d=App.openDocument(str(src/"PaintSketch-Tray.FCStd"))
+assert d.PaintSketch.Shape.isValid() and len(json.loads(d.PaintSketch.PaintData)["layers"])==3
+assert d.License=="MIT License"
+App.closeDocument(d.Name)
+print("paint sample PASS",flush=True)
 Q.QMessageBox.question=lambda *a: Q.QMessageBox.Yes
 Q.QMessageBox.information=lambda *a: None
 def fail(*args):
@@ -32,6 +38,9 @@ for _ in range(2):
 assert list(root.glob("PrintCAD-backup-*/InitGui.py"))
 print("installer + backup PASS",flush=True)
 dest=root/"Mod"/"PrintCAD"
+for asset in ("LICENSE","package.xml"):
+    assert (dest/asset).read_bytes()==(src/"PrintCAD"/asset).read_bytes()
+assert (dest/"PrintCAD.svg").read_bytes()==(src/"PrintCAD"/"PrintCAD.svg").read_bytes()
 marker=dest/"old-build.txt"
 marker.write_text("rollback")
 rename=Path.rename

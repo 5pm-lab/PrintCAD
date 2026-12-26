@@ -2,9 +2,10 @@
 import math
 from collections import defaultdict
 import FreeCAD as App
+from printcad_core import bed_center
 import Part
 from printcad_core import V
-from printcad_plan import valid
+from printcad_core import valid
 
 
 def simplify(path,tol):
@@ -106,7 +107,7 @@ def extrude(doc,loops,height):
     sketch.addConstraint(constraints)
     doc.recompute()
     b=sketch.Shape.BoundBox
-    sketch.Placement=App.Placement(V(90-b.Center.x,90-b.Center.y,0),App.Rotation())
+    sketch.Placement=App.Placement(bed_center()-V(b.Center.x,b.Center.y,0),App.Rotation())
     obj=doc.addObject("Part::Extrusion","OutlinePad")
     obj.Label="輪郭の押し出し"
     obj.Base=sketch
@@ -120,6 +121,7 @@ def extrude(doc,loops,height):
 
 
 def relief(doc,path,width,base,depth,invert=False):
+    origin=bed_center()
     # A closed, triangulated grayscale height field. Use one vertex per sample.
     im=load(path,64)
     nx,ny=im.size
@@ -129,7 +131,7 @@ def relief(doc,path,width,base,depth,invert=False):
     def point(x,y):
         shade=im.getpixel((x,ny-1-y))/255
         h=base+depth*(shade if invert else 1-shade)
-        return V(90-width/2+x*scale,90+(y-(ny-1)/2)*scale,h)
+        return origin+V(-width/2+x*scale,(y-(ny-1)/2)*scale,h)
     grid=[[point(x,y) for x in range(nx)] for y in range(ny)]
     faces=[]
     def face(*v):
