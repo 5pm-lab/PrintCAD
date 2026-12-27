@@ -24,6 +24,31 @@ pump()
 mdi=w.findChild(ui.Q.QMdiArea)
 mdi.setActiveSubWindow(next(s for s in mdi.subWindowList() if s.widget().inherits("Gui::View3DInventor")))
 shot("start")
+def check_center():
+    view=Gui.activeDocument().activeView()
+    cam=view.getCameraNode()
+    target=App.Vector(*cam.position.getValue().getValue())+view.getViewDirection()*cam.focalDistance.getValue()
+    print("target",target,flush=True)
+    assert (target-ui.M.bed_center()).Length<.001
+check_center()
+sections={h.text():(h,body) for h,body,_ in p.sections}
+assert sections["基本の形"][1].layout().itemAtPosition(0,0).widget()==p.buttons["ペイントスケッチ"]
+head,body=sections["画像から作る"]
+assert not head.isChecked() and body.isHidden()
+p.search.setText("写真の浮き彫り")
+assert not body.isHidden()
+p.search.clear()
+assert body.isHidden()
+head.click()
+assert not body.isHidden()
+head.click()
+camera=Gui.activeDocument().activeView().getCameraNode()
+camera.position.setValue(20,10,300)
+pump()
+assert camera.position.getValue()[0]==20
+p.frame_empty_bed(Gui.activeDocument().activeView(),True)
+check_center()
+pump()
 assert p.width()<=352 and p.height()>650
 assert p.grab().save("qa/tools.png")
 p.search.setText("コピー")
@@ -102,5 +127,3 @@ assert snap.valid
 print("UI PASS",flush=True)
 view.saveImage(os.path.abspath("qa/model.png"),640,480,"Current")
 os._exit(0)
-
-

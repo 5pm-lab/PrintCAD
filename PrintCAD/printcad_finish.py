@@ -273,7 +273,13 @@ def finish_edges(panel,doc,obj,keys,title):
     extend=Q.QCheckBox("滑らかにつながる辺も含める")
     form.addRow(extend)
     note=D.label("","status")
+    note.setWordWrap(True)
     form.addRow(note)
+    retry=D.button("推奨値で再試行","","undo")
+    retry.setObjectName("fitRetry")
+    retry.setAutoDefault(False)
+    retry.clicked.connect(lambda *_:amount.setValue(retry.property("suggestion")))
+    form.addRow(retry)
     buttons=Q.QDialogButtonBox(Q.QDialogButtonBox.Ok|Q.QDialogButtonBox.Cancel)
     D.actions(buttons,"確定")
     form.addRow(buttons)
@@ -281,6 +287,7 @@ def finish_edges(panel,doc,obj,keys,title):
     feature.Base=obj
     def update(*args):
         valid=False
+        selected=[]
         try:
             selected=tangent_chain(obj.Shape,ids) if extend.isChecked() else ids
             r=amount.value()
@@ -291,6 +298,13 @@ def finish_edges(panel,doc,obj,keys,title):
             valid=feature.isValid() and not feature.Shape.isNull() and bool(feature.Shape.Solids) and feature.Shape.isValid()
         except Exception:
             pass
+        retry.hide()
+        if not valid and selected:
+            suggested=initial_radius(obj.Shape,selected,rounding) if extend.isChecked() else initial
+            if suggested and suggested!=amount.value():
+                retry.setProperty("suggestion",suggested)
+                retry.setText(f"{suggested:g} mm で再試行")
+                retry.show()
         feature.Visibility=valid
         obj.Visibility=not valid
         buttons.button(Q.QDialogButtonBox.Ok).setEnabled(valid)
@@ -298,7 +312,7 @@ def finish_edges(panel,doc,obj,keys,title):
             label="半径" if rounding else "幅"
             note.setText(f"{default} mm では収まらないため、{label} {r:g} mm に調整しました。")
         else:
-            note.setText(f"プレビュー中　辺 {len(selected)} 本" if valid else "寸法を小さくするか、辺を選び直してください。")
+            note.setText(f"プレビュー中　辺 {len(selected)} 本" if valid else "この寸法では形を作れません。近くの穴や短い辺を確認し、寸法を小さくするか辺を1本ずつ試してください。")
     amount.valueChanged.connect(update)
     extend.toggled.connect(update)
     buttons.accepted.connect(dlg.accept)

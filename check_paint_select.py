@@ -12,7 +12,13 @@ ed.erase.setChecked(False)
 ed.select("四角")
 drag(12-2j,22+2j)
 assert len(ed.current().items())==3
-ed.select("選択")
+assert next(iter(ed.buttons))=="輪郭" and "選択" not in ed.buttons
+assert all(not ed.buttons[k].icon().isNull() for k in ("輪郭","円弧"))
+ed.buttons["範囲"].click()
+drag(-16-3j,-11+4j)
+assert cv.selection and cv.picked is None and ed.remove.isVisible()
+QTest.keyClick(cv,C.Qt.Key_Escape)
+assert cv.selection is None
 click(0j)
 assert cv.picked==1,cv.picked
 drag(0j,-9+2j)

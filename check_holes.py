@@ -41,6 +41,10 @@ v.viewAxonometric()
 v.fitAll()
 pump()
 def choose(sub):
+    # Another test window may have taken focus while the previous dialog closed.
+    if not mdi.activeSubWindow() or not mdi.activeSubWindow().widget().inherits("Gui::View3DInventor"):
+        mdi.setActiveSubWindow(next(s for s in mdi.subWindowList() if s.widget().inherits("Gui::View3DInventor")))
+        pump()
     G.Selection.clearSelection()
     G.Selection.addSelection(a,sub)
     p.refresh()

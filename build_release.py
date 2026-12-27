@@ -3,7 +3,7 @@ import hashlib,io,os,re,zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 base=Path(__file__).resolve().parent
-version="1.0.0-rc.12"
+version="1.0.0-rc.21"
 name=f"PrintCAD-v{version}-MIT"
 items={k:(base/k).read_bytes() for k in ("Install-PrintCAD.FCMacro","README.md","はじめに.html","配布条件.txt","LICENSE","CHANGELOG.md")}
 def sample(filename):
@@ -23,13 +23,19 @@ items["PaintSketch-Tray.FCStd"]=sample("PaintSketch-Tray-0.12.0.FCStd")
 for asset in ("PrintCAD/package.xml","PrintCAD/LICENSE","PrintCAD/PrintCAD.svg","docs/paint.png","docs/paint-z.png","docs/paint-arc.png","docs/paint-cells.png","docs/workbench.png",
               "docs/machining.png","docs/library.png","docs/fit.png","docs/paint-aids.png","docs/jig.png"):
     items[asset]=(base/asset).read_bytes()
-assert b'"PrintCAD.svg"' in items["Install-PrintCAD.FCMacro"]
+examples=sorted((base/"examples").glob("*.FCStd"))
+assert len(examples)==8
+for path in examples:
+    items["examples/"+path.name]=path.read_bytes()
+for key in ("examples/README.md","docs/Quickstart-EN.md","docs/PrintCAD-first-sketch.mp4","docs/paint-selection.png"):
+    items[key]=(base/key).read_bytes()
+assert b'"PrintCAD.svg"'  in items["Install-PrintCAD.FCMacro"]
 for target in re.findall(r'(?:src|href)="([^"]+)"',items["はじめに.html"].decode()):
     assert target.startswith("https://") or target in items or (target.startswith("#") and f'id="{target[1:]}"' in items["はじめに.html"].decode()),target
 for py in sorted((base/"PrintCAD").glob("*.py")):
     assert f'"{py.name}"' in items["Install-PrintCAD.FCMacro"].decode()
     items["PrintCAD/"+py.name]=py.read_bytes()
-assert len(items)==44
+assert len(items)==58
 for removed in ("chat","bridge","mcp","plan"):
     assert "PrintCAD/printcad_"+removed+".py" not in items
 meta=ElementTree.fromstring(items["PrintCAD/package.xml"])
@@ -47,7 +53,7 @@ for key,raw in items.items():
             assert z.testzip() is None
             xml=ElementTree.fromstring(z.read("Document.xml"))
             types=[o.get("type") for o in xml.findall("./Objects/Object")]
-            if key=="PaintSketch-Tray.FCStd":
+            if key=="PaintSketch-Tray.FCStd" or key.startswith("examples/"):
                 assert types==["Part::Feature"] and b'PaintData' in z.read("Document.xml")
             else:
                 assert all(t in ("App::VarSet","Part::Box","Part::Cut","Part::Fuse") for t in types)
@@ -61,7 +67,7 @@ items["SHA256SUMS.txt"]="".join(f"{digest(v)}  {k}\n" for k,v in sorted(items.it
 out=base/(name+".zip")
 with zipfile.ZipFile(out,"w") as z:
     for key,data in sorted(items.items()):
-        meta=zipfile.ZipInfo(key,(2026,12,26,0,0,0))
+        meta=zipfile.ZipInfo(key,(2026,12,27,0,0,0))
         meta.create_system=0
         z.writestr(meta,data,compress_type=zipfile.ZIP_DEFLATED)
 with zipfile.ZipFile(out) as z:

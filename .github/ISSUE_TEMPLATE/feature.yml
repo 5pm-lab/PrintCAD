@@ -1,0 +1,21 @@
+name: 機能の要望
+description: 作りたいものと困っている操作を教えてください
+title: "[要望] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 何を作りたいですか？
+      description: 公開できる範囲で、寸法や用途を教えてください。
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: どの操作で困っていますか？
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 希望する操作や仕上がり

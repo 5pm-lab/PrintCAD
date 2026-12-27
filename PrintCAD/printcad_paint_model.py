@@ -372,15 +372,7 @@ class Project:
         obj=sel.Object
         if (reopen or not sel.SubElementNames) and hasattr(obj,"PaintData"):
             data=json.loads(obj.PaintData)
-            planes=[load(s).Faces[0] for s in data.get("planes",[])]
-            self.layers=[Layer(name,h,z,cut,load(s),planes[ref[0]] if ref else None)
-                         for name,h,z,cut,s,*ref in data["layers"]]
-            for i in data.get("revolutions",[]):
-                self.layers[i]=replace(self.layers[i],revolve=True)
-            for i,items in enumerate(data.get("figures",[])):
-                self.layers[i]=replace(self.layers[i],figures=tuple((load(s),cut) for s,cut in items))
-            self.base=load(data["base"])
-            self.face=load(data["face"])
+            self.read_data(data)
             self.frame=obj.Placement.multiply(obj.PaintFrame)
             self.target=obj
         elif len(sel.SubObjects)==1 and isinstance(getattr(sel.SubObjects[0],"Surface",None),Part.Plane):
@@ -407,15 +399,29 @@ class Project:
             obj=self.target
         obj.Shape=transformed(result,self.frame)
         obj.PaintFrame=obj.Placement.inverse().multiply(self.frame)
-        planes={id(l.plane):l.plane for l in self.layers if l.plane is not None}
-        keys=list(planes)
-        rows=[[l.name,l.height,l.z,l.cut,dump(l.shape)]+
-              ([keys.index(id(l.plane))] if l.plane is not None else []) for l in self.layers]
-        obj.PaintData=json.dumps(dict(base=dump(self.base),face=dump(self.face),
-            revolutions=[i for i,l in enumerate(self.layers) if l.revolve],
-            figures=[[[dump(s),cut] for s,cut in l.figures] for l in self.layers],
-            planes=[dump(f) for f in planes.values()],layers=rows),ensure_ascii=False)
+        obj.PaintData=json.dumps(self.data(),ensure_ascii=False)
         if self.source is not None:
             self.source.Visibility=False
         doc.recompute()
         return obj
+
+    def data(self):
+        planes={id(l.plane):l.plane for l in self.layers if l.plane is not None}
+        keys=list(planes)
+        rows=[[l.name,l.height,l.z,l.cut,dump(l.shape)]+
+              ([keys.index(id(l.plane))] if l.plane is not None else []) for l in self.layers]
+        return dict(base=dump(self.base),face=dump(self.face),
+            revolutions=[i for i,l in enumerate(self.layers) if l.revolve],
+            figures=[[[dump(s),cut] for s,cut in l.figures] for l in self.layers],
+            planes=[dump(f) for f in planes.values()],layers=rows)
+
+    def read_data(self,data):
+        planes=[load(s).Faces[0] for s in data.get("planes",[])]
+        self.layers=[Layer(name,h,z,cut,load(s),planes[ref[0]] if ref else None)
+                     for name,h,z,cut,s,*ref in data["layers"]]
+        for i in data.get("revolutions",[]):
+            self.layers[i]=replace(self.layers[i],revolve=True)
+        for i,items in enumerate(data.get("figures",[])):
+            self.layers[i]=replace(self.layers[i],figures=tuple((load(s),cut) for s,cut in items))
+        self.base=load(data["base"])
+        self.face=load(data["face"])

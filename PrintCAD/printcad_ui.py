@@ -219,6 +219,9 @@ class Panel(Q.QDockWidget):
         self.allOps.hide()
         tiprow.addWidget(self.allOps)
         card.addLayout(tiprow)
+        self.lesson=None
+        self.lesson_doc=None
+        self.lesson_target=None
         self.quick=[]
         self.actions=Q.QGridLayout()
         self.actions.setSpacing(4)
@@ -270,10 +273,13 @@ class Panel(Q.QDockWidget):
         self.stars = set(prefs.GetString("Stars","四角柱|移動|貫通穴|STL出力").split("|"))
         self.categories=[]
         for heading,category,names in [("お気に入り","便利",[])]+groups:
+            # Keep registration order stable for saved FreeCAD shortcuts.
+            if heading=="基本の形":
+                names=["ペイントスケッチ"]+[n for n in names if n!="ペイントスケッチ"]
             self.categories.append(category)
             header=D.button(heading,"section")
             header.setCheckable(True)
-            header.setChecked(heading not in ("収納・整理","規格部品・DIY"))
+            header.setChecked(heading not in ("画像から作る","収納・整理","規格部品・DIY"))
             layout.addWidget(header)
             body = Q.QWidget()
             grid = Q.QGridLayout(body)
@@ -324,6 +330,14 @@ class Panel(Q.QDockWidget):
         self.help_button.clicked.connect(lambda checked=False:self.recommended("使い方"))
         self.help_button.setToolTip("ケースの作成からSTL保存までを確認します")
         layout.addWidget(self.help_button)
+        self.recover=D.button("下書きを復元","","undo")
+        self.recover.clicked.connect(lambda *_:self.run("下書きを復元"))
+        self.recover.setToolTip("ペイントスケッチの自動保存を別の立体として開きます。")
+        layout.addWidget(self.recover)
+        self.releases=D.button("公開版を確認  ↗","","history")
+        self.releases.setToolTip("ブラウザーで GitHub の公開履歴を開きます。自動更新はしません。")
+        self.releases.clicked.connect(lambda *_:D.G.QDesktopServices.openUrl(C.QUrl("https://github.com/5pm-lab/PrintCAD/releases")))
+        layout.addWidget(self.releases)
         self.options=D.label("表示設定　·　検索では全機能が使えます","subtitle")
         self.level=Q.QComboBox()
         self.level.addItems(["初級　基本操作を中心に表示","標準　分割・接合や配置を追加","上級　すべての機能を表示"])
@@ -393,6 +407,10 @@ class Panel(Q.QDockWidget):
 
     def recommended(self,command):
         self.refresh()
+        if command=="練習を終了":
+            self.lesson=None
+            self.refresh()
+            return
         if command not in self.context_ops and command!="使い方":
             return
         if command!="使い方":
@@ -400,7 +418,12 @@ class Panel(Q.QDockWidget):
             return
         dlg=Q.QDialog(self)
         dlg.setWindowTitle("はじめての PrintCAD")
-        form=D.dialog(dlg,"小物ケースを作ってみよう")
+        form=D.dialog(dlg,"初めての立体を作る")
+        practice=D.button("新しい文書で 5 ステップ練習","","book")
+        practice.setMinimumWidth(250)
+        practice.clicked.connect(lambda *_:dlg.done(2))
+        form.addRow(practice)
+        form.addRow(D.label("または、ふた付きケースを作る","subtitle"))
         for step,body in [
                 ("1   形を作る","「ケースと蓋」を開きます。最初はそのままの寸法で「作成」を押してください。"),
                 ("2   部品を選ぶ","背景をクリックして選択を解除し、箱の辺をクリックします。「角丸」で半径を 1 mm にし、仕上がりを見て「確定」を押します。"),
@@ -415,8 +438,38 @@ class Panel(Q.QDockWidget):
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
-        if dlg.exec_():
+        answer=dlg.exec() if hasattr(dlg,"exec") else dlg.exec_()
+        if answer==2:
+            self.begin_lesson()
+        elif answer==1:
             self.run("ケースと蓋")
+
+    lessons=[
+        ("四角柱","初期寸法のまま「作成」を押します。"),
+        ("寸法変更","四角柱を選び、横幅を 60 mm に変更します。"),
+        ("貫通穴","板の上面だけをクリックし、直径 5 mm の穴を開けます。"),
+        ("角丸","外側の縦の辺を1本選び、半径 2 mm で確定します。"),
+        ("STL出力","完成品を選び、印刷用ファイルを保存します。")]
+    def begin_lesson(self):
+        doc=App.newDocument("PrintCADPractice")
+        self.lesson_doc=doc.Name
+        self.lesson_target=None
+        self.lesson=0
+        self.switch("作成")
+
+    def lesson_done(self,k,doc,old,new):
+        if self.lesson is None or doc.Name!=self.lesson_doc or k!=self.lessons[self.lesson][0]:
+            return
+        if self.lesson and (not old or old.Name!=self.lesson_target):
+            return
+        if self.lesson==4:
+            self.lesson=None
+            self.refresh()
+            Q.QMessageBox.information(self,"練習完了","5 ステップ完了です。編集用の文書は Ctrl+S で FCStd として保存してください。")
+            return
+        self.lesson+=1
+        self.lesson_target=new.Name
+
 
     def undo_last(self):
         if App.ActiveDocument and App.ActiveDocument.UndoCount and not App.ActiveDocument.HasPendingTransaction:
@@ -511,6 +564,8 @@ class Panel(Q.QDockWidget):
         def matches(words):
             return settings or bool(query and any(query in word for word in words.split()))
         for widget,words in (
+            (self.releases,"公開版 更新 アップデート バージョン GitHub"),
+            (self.recover,"下書き 復元 自動保存 ペイントスケッチ バックアップ"),
             (self.help_button,"使い方 はじめての使い方 ヘルプ 入門 ガイド チュートリアル help"),
             (self.bed_button,"ベッド寸法 プリンタベッド プリンター サイズ 印刷範囲 造形範囲 bed 設定"),
             (self.highlight,"色分け ベッド グリッド 印刷範囲 造形範囲 設定"),
@@ -534,6 +589,33 @@ class Panel(Q.QDockWidget):
         prefs.SetBool("GridHighlight",self.highlight.isChecked())
         self.detach()
         self.refresh()
+
+    def frame_empty_bed(self,view,force=False):
+        doc=App.ActiveDocument
+        if doc is None or not hasattr(view,"getCameraNode"):
+            return
+        mdi=Gui.getMainWindow().findChild(Q.QMdiArea)
+        sub=mdi.activeSubWindow() if mdi else None
+        area=sub.widget() if sub else None
+        if not area or not area.inherits("Gui::View3DInventor") or not area.isVisible() or area.height()<50:
+            return
+        if not force and area.property("printcadFramed"):
+            return
+        area.setProperty("printcadFramed",True)
+        if doc.Objects or doc.FileName:
+            return
+        cam=view.getCameraNode()
+        w,d=M.bed_size()
+        span=1.16*(w*w+d*d)**.5*max(1,area.height()/max(area.width(),1))
+        distance=span*1.5
+        if hasattr(cam,"height"):
+            cam.height.setValue(span)
+        else:
+            import math
+            distance=span/(2*math.tan(cam.heightAngle.getValue()/2))+span/2
+        pos=M.bed_center()+view.getCameraOrientation().multVec(V(0,0,distance))
+        cam.focalDistance.setValue(distance)
+        cam.position.setValue(pos.x,pos.y,pos.z)
 
     def position_grid(self,view):
         main=Gui.getMainWindow()
@@ -565,6 +647,7 @@ class Panel(Q.QDockWidget):
     def refresh(self):
         doc = Gui.activeDocument()
         view = doc.activeView() if doc else None
+        self.frame_empty_bed(view)
         self.position_grid(view)
         root = view.getSceneGraph() if self.check.isChecked() and hasattr(view,"getSceneGraph") else None
         camera=view.getCameraNode() if root is not None else None
@@ -700,6 +783,16 @@ class Panel(Q.QDockWidget):
                 hint="受け側と相手の順番は加工画面で入れ替えられます。" if n==2 else "複数部品の重なりを確認できます。"
                 choices=[k for k in ("すき間加工","重なり確認") if k in active]
             self.context_ops=list(dict.fromkeys(choices+ops))
+        if self.lesson is not None:
+            if self.lesson_doc not in App.listDocuments():
+                self.lesson=None
+            elif App.ActiveDocument and App.ActiveDocument.Name==self.lesson_doc:
+                command,hint=self.lessons[self.lesson]
+                title=f"練習  {self.lesson+1} / 5    {command}"
+                ready=command in active and (not self.lesson or (n==1 and a.Name==self.lesson_target))
+                choices=[command,"練習を終了"]
+                if ready and command not in self.context_ops:
+                    self.context_ops=self.context_ops+[command]
         self.editor.update(view,sel,label,ops)
         self.measurements.update(view,a if n==1 and self.show_sizes.isChecked() else None)
         self.selectionTitle.setToolTip(title)
@@ -744,6 +837,8 @@ class Panel(Q.QDockWidget):
                 btn.setText(k)
                 btn.setToolTip(HELP.get(k,k))
                 btn.setIcon(D.icon("book" if k=="使い方" else k,"#ffffff" if btn==self.quick[0] else "#117a70"))
+        for btn,k in zip(self.quick,choices):
+            btn.setEnabled(ready if "練習を終了" in choices and k!="練習を終了" else True)
         for key,btn in self.buttons.items():
             btn.setEnabled(key in active)
             self.favs[key].setEnabled(key in active)
@@ -882,6 +977,8 @@ class Panel(Q.QDockWidget):
         prefs.SetFloat("BedDepth",d)
         self.update_bed_label()
         self.change_grid()
+        if Gui.activeDocument():
+            self.frame_empty_bed(Gui.activeDocument().activeView(),True)
 
     def run(self,k):
         transaction = False
@@ -962,6 +1059,7 @@ class Panel(Q.QDockWidget):
                 path = Q.QFileDialog.getSaveFileName(self,k,"PrintCAD.stl","STL (*.stl)")[0]
                 if path:
                     M.export(objs,path if path.lower().endswith(".stl") else path+".stl")
+                    self.lesson_done(k,d,a,a)
                 return
             d.openTransaction(k)
             transaction = True
@@ -1007,6 +1105,9 @@ class Panel(Q.QDockWidget):
             elif k=="はめ合い調整":
                 import printcad_fit
                 result,more=printcad_fit.dialog(self,d,objs)
+            elif k=="下書きを復元":
+                import printcad_paint,printcad_drafts
+                result=printcad_paint.dialog(self,d,[],draft=printcad_drafts.choose(self))
             elif k=="ペイントスケッチ":
                 import printcad_paint
                 if a and len(sel)==1 and Finish.chain(a)[1] and hasattr(Finish.chain(a)[0],"PaintData") and (
@@ -1113,12 +1214,13 @@ class Panel(Q.QDockWidget):
                 valid(item)
             d.commitTransaction()
             transaction = False
+            self.lesson_done(k,d,a,result)
             Gui.getMainWindow().statusBar().showMessage(k+" が完了しました。Ctrl+Z で取り消せます。",4500)
             Gui.Selection.clearSelection()
             Gui.Selection.addSelection(result)
             for obj in more:
                 Gui.Selection.addSelection(obj)
-            if k in types or k in M.PROFILES or more or k in Templates.TEMPLATES or k in ("輪郭を立体化","写真の浮き彫り","ペイントスケッチ","部品ライブラリ","はめ合い調整","材料の受け台","穴あけ定規","穴位置を転写","すき間見本","写真から作図"):
+            if k in types or k in M.PROFILES or more or k in Templates.TEMPLATES or k in ("下書きを復元","輪郭を立体化","写真の浮き彫り","ペイントスケッチ","部品ライブラリ","はめ合い調整","材料の受け台","穴あけ定規","穴位置を転写","すき間見本","写真から作図"):
                 self.refresh()
                 view.viewAxonometric()
                 view.fitAll()
@@ -1133,7 +1235,8 @@ class Panel(Q.QDockWidget):
                     Gui.Selection.addSelection(a,sel[0].SubElementNames[0])
                 self.refresh()
             if not isinstance(err,InterruptedError):
-                Q.QMessageBox.warning(self,"PrintCAD",str(err))
+                App.Console.PrintWarning(f"PrintCAD {k}  {err}\n")
+                Q.QMessageBox.warning(self,"PrintCAD  ·  "+k,D.explain(k,err))
 
 def start():
     global panel

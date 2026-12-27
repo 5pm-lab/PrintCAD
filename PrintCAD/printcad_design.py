@@ -25,6 +25,9 @@ QPushButton#nav {min-width:0px;border:1px solid transparent;background:transpare
 QPushButton#section {text-align:left;color:#43586a;padding:0 2px;border:0;background:transparent;min-height:27px;}
 QPushButton:hover,QToolButton:hover,QPushButton#section:hover,QPushButton#nav:hover {background:#e7f5f2;border:1px solid #74baae;color:#075e55;}
 QPushButton:checked,QPushButton#nav:checked {background:#deefee;color:#06665e;border:1px solid #94cfc6;}
+QPushButton#destructive {color:#9a311c;border-color:#e5c7bf;}
+QPushButton#destructive:hover {background:#ffede7;}
+QPushButton#destructive:disabled {color:#89949c;border-color:#dfe6ec;}
 QPushButton:pressed {background:#c7e9e3;}
 QPushButton#primary {background:#08776d;color:white;border:1px solid #08776d;font-weight:700;}
 QPushButton#primary:hover {background:#065e56;}
@@ -43,6 +46,9 @@ QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transpar
 QToolTip {color:#fff;background:#233a49;padding:5px;border:0;}
 """
 PATHS={
+"offset":"M2 3h20v18H2z M6 7h12v10H6z",
+"closewire":"M9 3H3v17h18V3h-5M7 1l3 2-3 2M18 1l-3 2 3 2",
+
 "slide":"M2 4h6l-2 5h12l-2-5h6v8H2Z M2 21v-3h6l-2-4h12l-2 4h6v3Z",
 "prism":"M3 6l9-4 9 4v12l-9 4-9-4Z M3 6l9 4 9-4 M12 10v12",
 "obround":"M7 4h10a5 5 0 0 1 0 10H7a5 5 0 0 1 0-10Z M2 9v6a5 5 0 0 0 5 5h10a5 5 0 0 0 5-5V9",
@@ -99,6 +105,8 @@ PATHS.update({
     "eraser":"M3 14 14 3l7 7-10 10H9zM8 9l7 7M10 20h11",
     "rectangle":"M3 5h18v14H3z",
     "circle":"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 12h.1",
+    "profile":"M3 9L12 3L21 9L18 20H6ZM1 7h4v4H1zM10 1h4v4h-4zM19 7h4v4h-4zM16 18h4v4h-4zM4 18h4v4H4z",
+    "arc":"M3 17A9 11 0 0 1 21 17M1 15h4v4H1zM19 15h4v4h-4zM10 4h4v4h-4z",
     "line":"M6 18 18 6M2 17h5v5H2zM17 2h5v5h-5z",
     "bucket":"M3 12 13 2l8 8-10 10H9zM5 13h13M3 3l9 9M20 15q-5 6 0 6t0-6z",
     "region":"M3 8V3h5M12 3h3M19 3h2v5M3 12v3M3 19v2h5M12 12l10 4-5 1-1 5z",
@@ -138,8 +146,8 @@ SYMBOLS.update({
     "貫通穴":"drill","面に穴":"pocket","磁石穴":"magnet","干渉チェック":"overlap","肉厚チェック":"wall",
     "位置合わせ":"align","面を合わせる":"align","中心を揃える":"aligncenter","2部品を再配置":"move",
     "マウスで移動":"pointer","ベッドに置く":"bed","等間隔複製":"arrayline","分割STL出力":"splitfile","STL出力":"download",
-    "ペン":"pen","消しゴム":"eraser","四角":"rectangle","円":"circle","直線":"line","補助線":"guide",
-    "塗りつぶし":"bucket","範囲":"region","元に戻す":"undo","やり直す":"redo","削除":"trash",
+    "輪郭":"profile","円弧":"arc","ペン":"pen","消しゴム":"eraser","四角":"rectangle","円":"circle","直線":"line","補助線":"guide",
+    "塗りつぶし":"bucket","範囲":"region","オフセット":"offset","診断":"search","隙間を閉じる":"closewire","図形削除":"trash","範囲を削除":"trash","元に戻す":"undo","やり直す":"redo","削除":"trash",
     "立体化":"extrude","立体を更新":"extrude","追加":"plus"
 })
 CACHE={}
@@ -187,7 +195,7 @@ def title(dock):
     mark=G.QIcon(str(Path(__file__).with_name("PrintCAD.svg")))
     logo.setPixmap((mark if not mark.isNull() else icon("cube")).pixmap(28,28))
     row.addWidget(logo)
-    row.addWidget(label("PrintCAD  1.0.0-rc.12","brand"))
+    row.addWidget(label("PrintCAD  1.0.0-rc.21","brand"))
     row.addStretch()
     row.addWidget(label("単位  mm"))
     dock.setTitleBarWidget(w)
@@ -224,3 +232,28 @@ def actions(box,text="確定"):
         b.setCursor(C.Qt.PointingHandCursor)
 
 
+
+def active_tool(btn,name):
+    btn.setAccessibleName(name)
+    btn.setToolTip(name)
+    def recolor(on):
+        btn.setIcon(icon(name,"#ffffff" if on else "#117a70"))
+    recolor(btn.isChecked())
+    btn.toggled.connect(recolor)
+    btn.setStyleSheet("QPushButton:checked{background:#08776d;color:white;border:1px solid #075e55;}")
+
+def explain(action,err):
+    text=str(err).strip()
+    if isinstance(err,PermissionError):
+        return "書き込みできません。ファイルを開いているアプリを閉じるか、別の保存先を選んでください。"
+    if isinstance(err,FileNotFoundError):
+        return "ファイルや保存先が見つかりません。フォルダーの場所を確認してください。"
+    if text and any("ぁ"<=c<="ヿ" or "一"<=c<="龯" for c in text) and "BRep" not in text:
+        return text
+    hints={"角丸":"半径を小さくし、辺を1本ずつ試してください。","面取り":"幅を小さくし、短い辺や穴に届かないか確認してください。",
+           "空洞化":"肉厚を小さくするか、角丸より先に空洞化してください。",
+           "STL出力":"完成した立体を1つ選び、別の名前で保存してください。",
+           "下書きを復元":"別の日時の下書きを選んでください。",
+           "ペイントスケッチ":"輪郭の交差や重なり、切り欠きの深さを確認してください。"}
+    tip=hints.get(action,"加工する面や辺を選び直し、寸法と部品の重なりを確認してください。")
+    return f"{action}を完了できませんでした。{tip}"

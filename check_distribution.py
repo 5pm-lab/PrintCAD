@@ -26,6 +26,12 @@ assert d.PaintSketch.Shape.isValid() and len(json.loads(d.PaintSketch.PaintData)
 assert d.License=="MIT License"
 App.closeDocument(d.Name)
 print("paint sample PASS",flush=True)
+for path in sorted((src/"examples").glob("*.FCStd")):
+    d=App.openDocument(str(path))
+    assert d.PaintSketch.Shape.isValid() and d.License=="MIT License"
+    App.closeDocument(d.Name)
+assert len(list((src/"examples").glob("*.FCStd")))==8
+print("exercise files PASS",flush=True)
 Q.QMessageBox.question=lambda *a: Q.QMessageBox.Yes
 Q.QMessageBox.information=lambda *a: None
 def fail(*args):

@@ -379,6 +379,11 @@ class Aids:
             self.ui.message(str(exc))
 
     def references(self):
+        import printcad_paint_assist as assist
+        self.lines,self.circles,self.centers=[],[],[]
+        self.note,self.reference="",None
+        for shape,_ in self.ui.current().items():
+            self.centers.append(complex(shape.BoundBox.Center.x,shape.BoundBox.Center.y))
         self.axes=[]
         self.refs=[]
         self.bound=None
@@ -386,6 +391,7 @@ class Aids:
         for shape in [base]+[l.shape for l in self.ui.local_layers()]:
             if shape is None:
                 continue
+            assist.references(self,shape)
             if self.bound is None:
                 self.bound=shape.BoundBox
             for face in shape.Faces:
@@ -396,6 +402,8 @@ class Aids:
                     self.refs.append(complex(c.x,c.y))
 
     def aligned(self,raw,p):
+        import printcad_paint_assist as assist
+        self.note,self.reference="",None
         self.axes=[]
         cv=self.ui.canvas
         if not self.align.isChecked() or self.ui.tool in ("ペン","消しゴム","範囲","塗りつぶし"):
@@ -414,7 +422,7 @@ class Aids:
                 coords[i]=target
             if abs(coords[i]-target)<1e-6:
                 self.axes.append((i,target))
-        return complex(*coords)
+        return assist.infer(self,raw,complex(*coords),fixed)
 
     def draw_guides(self,p,lo,hi,scale):
         cv=self.ui.canvas
@@ -427,6 +435,10 @@ class Aids:
         if mode&2:
             p.drawLine(C.QLineF(lo.real,0,hi.real,0))
         p.setPen(G.QPen(G.QColor("#007eb9"),1.3/scale,C.Qt.DashLine))
+        if getattr(self,"reference",None) and self.align.isChecked():
+            a,b=self.reference
+            p.drawLine(C.QLineF(a.real,a.imag,b.real,b.imag))
+            p.drawEllipse(C.QPointF(cv.cursor.real,cv.cursor.imag),5/scale,5/scale)
         for i,x in self.axes:
             p.drawLine(C.QLineF(x,lo.imag,x,hi.imag) if i==0 else C.QLineF(lo.real,x,hi.real,x))
         if self.first is not None:
@@ -448,4 +460,3 @@ class Aids:
                 return f"{labels}均等 {pair[0]:.2f}"
             return f"{labels[int(pair[1]<pair[0])]} {min(pair):.2f}"
         return "   境界枠まで  "+fmt(x,"左右")+"  "+fmt(y,"下上")+" mm"
-

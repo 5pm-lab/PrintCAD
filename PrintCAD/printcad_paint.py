@@ -1,8 +1,9 @@
 """Paint sketch editor. Model coordinates are local mm, with Y pointing up."""
 import math
+import printcad_paint_assist as Assist
 import FreeCAD as App
 import Part
-from printcad_design import Q,C,G,button,label,STYLE
+from printcad_design import Q,C,G,button,label,STYLE,active_tool
 import printcad_paint_model as M
 from printcad_paint_extra import Aids
 from printcad_guides import inset,along
@@ -34,6 +35,9 @@ class Canvas(Q.QWidget):
         self.center=0j
         self.start=self.pan=self.selection=self.hit=None
         self.cursor=0j
+        self.issues=[]
+        self.proposed=[]
+        self.pick_at=0j
         self.vertices=[]
         self.bends=[]
         self.arc_end=None
@@ -86,6 +90,7 @@ class Canvas(Q.QWidget):
         self.update()
 
     def refresh(self):
+        self.issues,self.proposed=[],[]
         self.back=paths(self.ui.local_face())
         self.layers=[paths(l.shape) if l.workspace is self.ui.current().workspace else [] for l in self.ui.project.layers]
         self.ui.aids.references()
@@ -177,7 +182,11 @@ class Canvas(Q.QWidget):
         if self.ui.tool=="直線" and self.ui.center_snap.isChecked():
             self.ui.aids.axes=[]
             self.hit="マス中心"
-            return self.cell_center(raw)
+            self.ui.aids.note,self.ui.aids.reference="",None
+            q=self.cell_center(raw)
+            if self.ui.aids.align.isChecked():
+                Assist.infer(self.ui.aids,raw,q,True)
+            return q
         return self.ui.aids.aligned(raw,self.snap(raw))
 
     def snap(self,p):
@@ -230,9 +239,9 @@ class Canvas(Q.QWidget):
                 for pts in wires:
                     path.addPolygon(poly(pts))
                 self.pick_paths.append(path)
-            self.ui.help.setText(("切り抜き" if erase else "図形")+"を選択中    ·    ドラッグで移動    ·    重なった所は再クリックで切替    ·    Escで解除")
-        elif self.ui.tool=="選択":
-            self.ui.help.setText("今のレイヤーの図形や切り抜きをクリックして選択します。")
+            self.ui.help.setText(("切り抜き" if erase else "図形")+"を選択中    ·    角の近くをクリックして角丸・面取り  ·  重なった所は再クリックで切替")
+        elif self.ui.tool=="範囲":
+            self.ui.help.setText("クリックで図形を選択  ·  ドラッグで範囲を囲む  ·  Escで解除")
         self.ui.update_tools()
         self.update()
 
@@ -242,6 +251,7 @@ class Canvas(Q.QWidget):
                  (self.bends[0] is not None or self.ui.arc_next.isChecked())))
 
     def clear_path(self):
+        self.issues,self.proposed=[],[]
         self.vertices.clear()
         self.bends.clear()
         self.arc_end=None
@@ -250,6 +260,7 @@ class Canvas(Q.QWidget):
         self.update()
 
     def path_status(self):
+        self.issues,self.proposed=[],[]
         self.ui.update_tools()
         self.ui.ok.setEnabled(False)
         self.ui.status.setStyleSheet("color:#146859")
@@ -258,7 +269,7 @@ class Canvas(Q.QWidget):
         elif self.ui.tool=="円弧" or self.ui.arc_next.isChecked():
             msg="② 円弧の終点をクリックしてください。"
         else:
-            msg="次の頂点をクリック。始点か Enter で閉じます。"
+            msg="直線の終点をクリック。円弧にするには「次の辺」→「円弧」または A キー。"
         self.ui.status.setText(msg)
         self.update()
 
@@ -298,6 +309,11 @@ class Canvas(Q.QWidget):
             self.ui.message("頂点を追加してから閉じてください。")
             return
         try:
+            self.issues=Assist.inspect_path(self,True,via)
+            if self.issues:
+                self.ui.message(self.issues[0][1]+"。赤丸を確認し、右クリックで戻してください。")
+                self.update()
+                return
             self.commit_path(M.closed_profile(self.vertices,self.bends,via))
         except Exception as exc:
             self.ui.message(str(exc))
@@ -343,6 +359,7 @@ class Canvas(Q.QWidget):
             return
         if event.button() not in (C.Qt.LeftButton,C.Qt.RightButton):
             return
+        self.setFocus()
         if self.ui.timer.isActive():
             self.ui.render()
         aids=self.ui.aids
@@ -370,19 +387,30 @@ class Canvas(Q.QWidget):
             self.track(raw)
             self.path_click()
             return
-        if self.ui.tool=="選択":
-            self.start=None
+        if self.ui.tool=="範囲":
+            self.drag=None
+            self.pick_at=raw
             self.candidates=[]
-            if event.button()==C.Qt.LeftButton:
+            if event.button()!=C.Qt.LeftButton:
+                self.selection=self.start=None
+                self.pick_figure(None)
+                return
+            if self.selection:
+                a,b=self.selection
+                if min(a.real,b.real)<=raw.real<=max(a.real,b.real) and min(a.imag,b.imag)<=raw.imag<=max(a.imag,b.imag):
+                    self.drag=self.selection
+                else:
+                    self.selection=None
+            if not self.drag:
                 for i,(shape,_) in reversed(list(enumerate(self.ui.current().items()))):
                     if any(f.isInside(M.vec(raw),1e-6,True) for f in shape.Faces):
                         self.candidates.append(i)
-            if not self.candidates:
+                if self.picked in self.candidates:
+                    self.start=raw
+                    return
                 self.pick_figure(None)
-                return
-            self.repeat=self.picked in self.candidates
-            self.pick_figure(self.picked if self.repeat else self.candidates[0])
-            self.start=raw
+            self.start=self.cursor=self.line_point(raw)
+            self.update()
             return
         if aids.active() and event.button()==C.Qt.RightButton:
             aids.stop()
@@ -391,12 +419,6 @@ class Canvas(Q.QWidget):
         self.cursor=self.line_point(raw)
         self.start=aids.last if aids.active() and aids.last is not None else self.cursor
         self.drag=None
-        if self.ui.tool=="範囲" and self.selection:
-            a,b=self.selection
-            if min(a.real,b.real)<=raw.real<=max(a.real,b.real) and min(a.imag,b.imag)<=raw.imag<=max(a.imag,b.imag):
-                self.drag=self.selection
-            else:
-                self.selection=None
         self.last=raw
         self.previous=None
         self.track(raw)
@@ -423,7 +445,7 @@ class Canvas(Q.QWidget):
                 self.reset_regions()
                 self.update()
             return
-        if tool=="選択":
+        if tool=="範囲" and self.picked is not None:
             if self.start is not None:
                 d=raw-self.start
                 if not self.live.isActive():
@@ -497,7 +519,7 @@ class Canvas(Q.QWidget):
         ui=self.ui
         try:
             layers=ui.project.layers[:]
-            if ui.tool=="選択":
+            if ui.tool=="範囲":
                 layers[ui.index]=ui.current().edited(self.picked,delta=self.shift)
             else:
                 layers[ui.index]=M.replace(ui.current(),shape=self.stroke(self.start,self.cursor))
@@ -513,16 +535,19 @@ class Canvas(Q.QWidget):
             return
         self.track(self.local(event.pos()))
         self.live.stop()
+        if self.ui.numeric.isChecked() and self.ui.tool in ("直線","四角","円","補助線") and event.button()==C.Qt.LeftButton:
+            Assist.dimension(self)
+            return
         a,b=self.start,self.cursor
         self.start=None
         ui=self.ui
         tool=ui.tool
         try:
-            if tool=="選択":
+            if tool=="範囲" and self.picked is not None:
                 ui.preview.set_shape(ui.result)
                 if self.shift:
                     ui.transform_figure(delta=self.shift)
-                elif self.repeat and abs(self.local(event.pos())-a)*self.scale<3:
+                elif abs(self.local(event.pos())-a)*self.scale<3:
                     self.pick_figure(self.candidates[(self.candidates.index(self.picked)+1)%len(self.candidates)])
                 return
             if tool=="補助線":
@@ -532,7 +557,10 @@ class Canvas(Q.QWidget):
                     self.guide()
                 return
             if tool=="範囲":
-                if self.drag:
+                if abs(self.local(event.pos())-self.pick_at)*self.scale<3:
+                    self.selection=None
+                    self.pick_figure(self.candidates[0] if self.candidates else None)
+                elif self.drag:
                     x,y=self.drag
                     ui.edit_region(b-a,ui.duplicate.isChecked() or bool(event.modifiers() & C.Qt.ControlModifier))
                     self.selection=x+b-a,y+b-a
@@ -674,7 +702,24 @@ class Canvas(Q.QWidget):
                 p.drawRoundedRect(badge,5,5)
                 p.setPen(G.QColor("#734000"))
                 p.drawText(badge,C.Qt.AlignCenter,"始点")
+        p.setBrush(C.Qt.NoBrush)
+        p.setPen(G.QPen(G.QColor("#0084ff"),3))
+        for pts in self.proposed:
+            p.drawPolyline(G.QPolygonF([screen(v) for v in pts]))
+        p.setPen(G.QPen(G.QColor("#de3428"),3))
+        for v,_ in self.issues:
+            p.drawEllipse(screen(v),9,9)
         text=self.measure_text()
+        note=getattr(self.ui.aids,"note","")
+        if note and self.ui.aids.align.isChecked() and self.hit!="閉じる":
+            text=note+"  "+text
+        if self.ui.tool=="輪郭" and self.vertices:
+            if self.arc_end is not None:
+                text="膨らみを指定　"+text
+            elif self.ui.arc_next.isChecked():
+                text="円弧の終点　"+text
+            else:
+                text="直線  ·  A で円弧　"+text
         if not text or self.pointer is None or self.pan is not None:
             return
         pos=screen(self.pointer)
@@ -738,8 +783,8 @@ class Canvas(Q.QWidget):
                 p.drawLine(C.QLineF(start.real,start.imag,self.cursor.real,self.cursor.imag))
                 p.drawEllipse(C.QPointF(start.real,start.imag),5/s,5/s)
             return
-        if self.ui.tool=="選択":
-            if self.picked is not None:
+        if self.ui.tool=="範囲" and self.picked is not None:
+            if self.pick_paths:
                 p.translate(self.shift.real,self.shift.imag)
                 p.setPen(G.QPen(G.QColor("#1656db"),2.5/s))
                 p.setBrush(G.QColor(55,125,255,95))
@@ -945,7 +990,7 @@ class Editor(Q.QDialog):
             layout.addLayout(r)
             return r
         def btn(layout,name,callback,role=""):
-            marked=name in ("ペン","消しゴム","四角","円","直線","塗りつぶし","範囲","補助線","元に戻す","やり直す","全体表示","追加","削除","立体化","立体を更新")
+            marked=name in ("オフセット","角丸","面取り","診断","隙間を閉じる","図形削除","範囲を削除","輪郭","円弧","ペン","消しゴム","四角","円","直線","塗りつぶし","範囲","補助線","元に戻す","やり直す","全体表示","追加","削除","立体化","立体を更新")
             b=button(name,role,name if marked else None)
             if name in ("補助線","消しゴム","削除"):
                 from printcad_design import icon
@@ -991,10 +1036,12 @@ class Editor(Q.QDialog):
         btn(top,"全体表示",self.canvas.fit)
         tools=row(main)
         self.buttons={}
-        for name in ("選択","ペン","消しゴム","四角","円","直線","円弧","輪郭","塗りつぶし","範囲","補助線"):
+        for name in ("輪郭","ペン","消しゴム","四角","円","直線","円弧","塗りつぶし","範囲","補助線"):
             b=btn(tools,name,lambda t=name:self.select(t))
             b.setCheckable(True)
+            active_tool(b,name)
             self.buttons[name]=b
+        self.buttons["範囲"].setToolTip("クリックで図形を選択、ドラッグで矩形範囲を指定。選択後にドラッグで移動。")
         self.buttons["円弧"].setToolTip("始点、終点、弧が通る点の順にクリックして曲がった壁を描きます。")
         self.buttons["輪郭"].setToolTip("クリックで頂点を追加。始点または Enter で閉じて面にします。")
         tools.addStretch()
@@ -1023,17 +1070,32 @@ class Editor(Q.QDialog):
         self.sidebox=Q.QComboBox()
         self.sidebox.addItems(["中央","進行方向の左","進行方向の右"])
         opts.addWidget(self.sidebox)
-        self.arc_next=check(opts,"次の辺を円弧に")
+        self.edge_label=label("次の辺")
+        opts.addWidget(self.edge_label)
+        self.line_next=btn(opts,"直線",lambda:self.arc_next.setChecked(False))
+        self.arc_next=btn(opts,"円弧",lambda:self.arc_next.setChecked(True))
+        for edge in (self.line_next,self.arc_next):
+            edge.setCheckable(True)
+            edge.setFixedWidth(94)
+            active_tool(edge,edge.text())
+        self.line_next.clicked.connect(lambda:self.line_next.setChecked(True))
+
         self.arc_next.setToolTip("次の1辺だけ円弧にします。終点のあと、弧が通る点をクリックしてください。")
         self.arc_next.toggled.connect(self.arc_mode_changed)
         self.angle=check(opts,"45°刻み")
         self.snap=check(opts,"スナップ",True)
         opts.addStretch()
+        self.numeric=check(opts,"寸法入力")
+        self.numeric.setToolTip("オンならクリックまたはドラッグ後に数値を入力。オフでもドラッグ中に数字を押せます。")
+        self.adjustments=[btn(opts,name,lambda name=name:Assist.adjust(self,name)) for name in ("オフセット","角丸","面取り")]
+        self.inspect_btn=btn(opts,"診断",lambda:Assist.diagnose(self))
+        self.inspect_btn.setToolTip("輪郭の閉じ忘れ、自己交差、図形の重複を確認します。")
+        self.repair_btn=btn(opts,"隙間を閉じる",self.canvas.close_path)
         self.rotate90=btn(opts,"90° 回転",lambda:self.transform_figure(angle=90))
         self.rotate=btn(opts,"角度を指定",self.rotate_figure)
-        self.delete_item=btn(opts,"図形を削除",lambda:self.transform_figure(delete=True))
+        self.delete_item=btn(opts,"図形削除",lambda:self.transform_figure(delete=True),"destructive")
         self.duplicate=check(opts,"複製して移動")
-        self.remove=btn(opts,"範囲を削除",self.delete_region)
+        self.remove=btn(opts,"範囲を削除",self.delete_region,"destructive")
         self.aids=Aids(self,main,top,opts,btn,check)
         middle=row(main)
         left=Q.QVBoxLayout()
@@ -1101,11 +1163,14 @@ class Editor(Q.QDialog):
         self.example.clicked.connect(self.turn_example)
         right.addWidget(self.example)
         self.help=label("")
+        self.help.setWordWrap(True)
         main.addWidget(self.help)
         footer=row(main)
         self.status=label("","status")
         self.status.setWordWrap(True)
         footer.addWidget(self.status,1)
+        import printcad_drafts
+        self.draft=printcad_drafts.AutoSave(self,footer)
         btn(footer,"キャンセル",self.reject)
         self.ok=btn(footer,"立体を更新" if project.target else "立体化",self.finish,"primary")
         self.timer=C.QTimer(self)
@@ -1180,6 +1245,7 @@ class Editor(Q.QDialog):
         self.canvas.update()
 
     def arc_mode_changed(self,*args):
+        self.line_next.setChecked(not self.arc_next.isChecked())
         if self.canvas.vertices and self.canvas.arc_end is None:
             self.canvas.path_status()
         self.canvas.update()
@@ -1205,26 +1271,28 @@ class Editor(Q.QDialog):
         self.aids.eye.setChecked(False)
         for key,b in self.buttons.items():
             b.setChecked(key==tool)
+        self.canvas.issues,self.canvas.proposed=[],[]
+        self.canvas.selection=None
         self.canvas.picked=None
         if self.canvas.start is not None:
             self.preview.set_shape(self.result)
         self.canvas.start=None
-        self.canvas.setCursor(C.Qt.ArrowCursor if tool=="選択" else C.Qt.CrossCursor)
-        if tool=="選択":
+        self.aids.note,self.aids.reference="",None
+        self.canvas.setCursor(C.Qt.ArrowCursor if tool=="範囲" else C.Qt.CrossCursor)
+        if tool=="範囲":
             self.aids.set_latest(None)
         self.help.setText({
-            "選択":"今のレイヤーの図形や切り抜きをクリックして選択します。",
             "ペン":"左ドラッグでマスを塗る    ·    右で消す    ·    ホイールで拡大    ·    中ボタンで移動",
             "消しゴム":"ドラッグして、このレイヤーのマスを消します。",
             "四角":"対角の2点をドラッグ。右ドラッグで四角く削ります。",
             "円":"中心から外へドラッグ。右ドラッグで丸く削ります。",
             "円弧":"① 始点 → ② 終点 → ③ 弧が通る点をクリック  ·  右クリックで1点戻す  ·  Escで中止",
-            "輪郭":"頂点を順にクリック  ·  曲げる辺は「次の辺を円弧に」  ·  始点か Enter で閉じる  ·  右クリックで1点戻す",
+            "輪郭":"頂点をクリック  ·  数字で寸法入力  ·  A で直線／円弧  ·  始点か Enter で閉じる  ·  右クリックで1点戻す",
             "直線":"始点から終点へドラッグ。両端は線幅の半分ずつ延びます。右ドラッグで溝を描きます。",
             "塗りつぶし":"このレイヤーの線で閉じた空白をクリックします。",
             "内側を削除":"紫の補助線で囲んだ赤い部分をクリックして削除  ·  右クリックか Esc で補助線に戻る",
             "補助線":"ドラッグで目印を作ります。端点・中点・交点にスナップできます。",
-            "範囲":"囲んだ部分をドラッグで移動。Ctrlを押しながら複製。Deleteで削除。"}[tool])
+            "範囲":"クリックで図形を選択  ·  ドラッグで範囲を囲む  ·  選択後はドラッグで移動、Deleteで削除"}[tool])
         self.canvas.selection=None
         self.canvas.hit=None
         self.aids.stop()
@@ -1232,7 +1300,10 @@ class Editor(Q.QDialog):
         self.canvas.update()
 
     def update_tools(self):
-        self.arc_next.setVisible(self.tool=="輪郭")
+        for widget in (self.edge_label,self.line_next,self.arc_next):
+            widget.setVisible(self.tool=="輪郭")
+        self.line_next.setEnabled(self.canvas.arc_end is None)
+        self.line_next.setChecked(not self.arc_next.isChecked())
         self.arc_next.setEnabled(self.canvas.arc_end is None)
         self.center_snap.setVisible(self.tool=="直線")
         self.aids.chain.setVisible(self.tool=="直線")
@@ -1246,11 +1317,15 @@ class Editor(Q.QDialog):
             widget.setVisible(line)
         self.angle.setVisible(self.tool in ("直線","補助線","輪郭"))
         self.erase.setVisible(self.tool in ("ペン","四角","円","直線","円弧","輪郭"))
-        for button in (self.rotate90,self.rotate,self.delete_item):
-            button.setVisible(self.tool=="選択")
+        self.numeric.setVisible(self.tool in ("直線","四角","円","補助線"))
+        self.inspect_btn.setVisible(self.tool in ("輪郭","範囲"))
+        self.repair_btn.setVisible(self.tool=="輪郭")
+        self.repair_btn.setEnabled(self.canvas.can_close() and not self.arc_next.isChecked())
+        for button in (self.rotate90,self.rotate,self.delete_item,*self.adjustments):
+            button.setVisible(self.tool=="範囲" and self.canvas.picked is not None)
             button.setEnabled(self.canvas.picked is not None)
-        self.remove.setVisible(self.tool=="範囲")
-        self.duplicate.setVisible(self.tool=="範囲")
+        self.remove.setVisible(self.tool=="範囲" and self.canvas.picked is None)
+        self.duplicate.setVisible(self.tool=="範囲" and self.canvas.picked is None)
         self.remove.setEnabled(self.tool=="範囲" and self.canvas.selection is not None)
         self.duplicate.setEnabled(self.tool=="範囲")
         self.erase.setEnabled(self.tool in ("ペン","四角","円","直線","円弧","輪郭"))
@@ -1287,7 +1362,7 @@ class Editor(Q.QDialog):
                 self.canvas.fit()
             self.canvas.selection=None
             self.refresh()
-            if self.tool!="選択":
+            if self.tool!="範囲":
                 self.aids.set_latest(latest)
             if self.aids.active() and latest and latest.tool=="直線":
                 points=latest.points()
@@ -1432,7 +1507,7 @@ class Editor(Q.QDialog):
 
     def refresh(self):
         self.aids.set_latest(None)
-        if self.tool=="選択":
+        if self.tool=="範囲":
             self.canvas.start=None
             self.canvas.pick_figure(None)
         plane=self.current().plane
@@ -1488,6 +1563,10 @@ class Editor(Q.QDialog):
 
     def message(self,text):
         self.status.setStyleSheet("color:#ab491a")
+        if text and text.isascii():
+            from printcad_design import explain
+            App.Console.PrintWarning("PrintCAD  "+text+"\n")
+            text=explain("ペイントスケッチ",text)
         self.status.setText(text[:170])
 
     def render(self):
@@ -1528,6 +1607,17 @@ class Editor(Q.QDialog):
         return super().event(event)
 
     def keyPressEvent(self,event):
+        cv=self.canvas
+        if ((cv.vertices or cv.start is not None) and cv.arc_end is None
+                and self.tool in ("輪郭","直線","円","四角","補助線","円弧")
+                and event.modifiers()==C.Qt.NoModifier and event.text() and event.text() in "0123456789."):
+            Assist.dimension(cv,event.text())
+            return
+        if (self.tool=="輪郭" and self.canvas.vertices and event.key()==C.Qt.Key_A
+                and event.modifiers()==C.Qt.NoModifier and self.canvas.arc_end is None):
+            if not event.isAutoRepeat():
+                self.arc_next.toggle()
+            return
         if event.key()==C.Qt.Key_Escape and self.tool=="内側を削除":
             self.select("補助線")
             return
@@ -1551,14 +1641,17 @@ class Editor(Q.QDialog):
             event.accept()
             self.aids.paste_picture()
             return
-        if self.tool=="選択" and self.canvas.picked is not None and event.key() in (C.Qt.Key_Escape,C.Qt.Key_Delete):
+        if self.tool=="範囲" and event.key()==C.Qt.Key_Escape:
+            self.canvas.start=self.canvas.selection=None
+            self.canvas.live.stop()
+            self.preview.set_shape(self.result)
+            self.canvas.pick_figure(None)
+            return
+        if self.tool=="範囲" and self.canvas.picked is not None and event.key()==C.Qt.Key_Delete:
             self.canvas.start=None
             self.canvas.live.stop()
             self.preview.set_shape(self.result)
-            if event.key()==C.Qt.Key_Delete:
-                self.transform_figure(delete=True)
-            else:
-                self.canvas.pick_figure(None)
+            self.transform_figure(delete=True)
             return
         if event.key()==C.Qt.Key_Escape and self.aids.last is not None:
             self.canvas.start=None
@@ -1578,12 +1671,15 @@ class Editor(Q.QDialog):
         else:
             super().keyPressEvent(event)
 
-def dialog(panel,doc,selection,photo=False):
+def dialog(panel,doc,selection,photo=False,draft=None):
+    import printcad_drafts
     reopen=False
     if len(selection)==1 and selection[0].SubElementNames and hasattr(selection[0].Object,"PaintData"):
         reopen=panel.choose("ペイントスケッチの操作",["作成済みのレイヤーを再編集","この面に新しく描く"])==0
-    project=M.Project(selection,reopen)
+    project=printcad_drafts.decode(draft) if draft else M.Project(selection,reopen)
     editor=Editor(panel,project)
+    if draft:
+        printcad_drafts.restore(editor,draft)
     if photo:
         if not editor.aids.toggle.isChecked():
             editor.aids.toggle.click()
@@ -1594,5 +1690,7 @@ def dialog(panel,doc,selection,photo=False):
             raise InterruptedError()
         return project.save(doc,editor.result)
     finally:
+        editor.draft.timer.stop()
+        editor.draft.save()
         editor.timer.stop()
         editor.deleteLater()

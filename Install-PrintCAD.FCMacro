@@ -21,7 +21,7 @@ def install_printcad():
         source = Path(name)
     files = ["InitGui.py","printcad_ui.py","printcad_tools.py","printcad_core.py",
              "printcad_image.py","printcad_review.py","printcad_finish.py","printcad_jig.py","printcad_print.py","printcad_templates.py","printcad_view.py","printcad_design.py","printcad_edit.py","printcad_holes.py","printcad_guides.py",
-             "printcad_paint_model.py","printcad_paint.py","printcad_paint_extra.py",
+             "printcad_paint_model.py","printcad_paint.py","printcad_paint_extra.py","printcad_paint_assist.py","printcad_drafts.py",
              "printcad_direct.py","printcad_machining.py","printcad_fit.py","printcad_library.py",
              "printcad_reference.py","PrintCAD.svg","package.xml","LICENSE"]
     for filename in files:
@@ -34,7 +34,7 @@ def install_printcad():
         elif filename=="package.xml":
             from xml.etree import ElementTree
             meta=ElementTree.parse(path).getroot()
-            if meta.findtext("{*}name")!="PrintCAD" or meta.findtext("{*}version")!="1.0.0-rc.12":
+            if meta.findtext("{*}name")!="PrintCAD" or meta.findtext("{*}version")!="1.0.0-rc.21":
                 raise ValueError("配布ファイルの版が一致しません。ZIPを展開し直してください。")
         else:
             from xml.etree import ElementTree
@@ -46,7 +46,7 @@ def install_printcad():
         raise ValueError("リンク先への上書きはできません。手動で導入してください。")
     if dest.is_symlink() or (dest.exists() and not (dest/"InitGui.py").is_file()):
         raise ValueError("既存フォルダが標準のPrintCAD構成ではありません。退避してから再試行してください。")
-    question = "PrintCAD 1.0.0-rc.12 の導入先\n"+str(dest)
+    question = "PrintCAD 1.0.0-rc.21 の導入先\n"+str(dest)
     if dest.exists():
         question += "\n元のフォルダは更新前にバックアップします。"
     if Q.QMessageBox.question(parent,"PrintCAD",question,Q.QMessageBox.Yes|Q.QMessageBox.No,Q.QMessageBox.No)!=Q.QMessageBox.Yes:
