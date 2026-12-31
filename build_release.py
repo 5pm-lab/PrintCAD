@@ -3,7 +3,7 @@ import hashlib,io,os,re,zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 base=Path(__file__).resolve().parent
-version="1.0.0-rc.28"
+version="1.0.0-rc.29"
 name=f"PrintCAD-v{version}-MIT"
 items={k:(base/k).read_bytes() for k in ("Install-PrintCAD.FCMacro","README.md","はじめに.html","配布条件.txt","LICENSE","CHANGELOG.md")}
 # Bundle only models that already carry the project license.
@@ -19,7 +19,7 @@ examples=("01-CableClip","02-Nameplate","03-HexSpacer","04-Tray",
 for stem in examples:
     path=base/"examples"/(stem+".FCStd")
     items["examples/"+path.name]=path.read_bytes()
-for key in ("examples/README.md","docs/Quickstart-EN.md","docs/PrintCAD-first-sketch.mp4","docs/paint-selection.png"):
+for key in ("docs/PrintCAD-QuickControls-JA.md","examples/README.md","docs/Quickstart-EN.md","docs/PrintCAD-first-sketch.mp4","docs/paint-selection.png"):
     items[key]=(base/key).read_bytes()
 assert b'"PrintCAD.svg"'  in items["Install-PrintCAD.FCMacro"]
 for target in re.findall(r'(?:src|href)="([^"]+)"',items["はじめに.html"].decode()):
@@ -27,7 +27,7 @@ for target in re.findall(r'(?:src|href)="([^"]+)"',items["はじめに.html"].de
 for py in sorted((base/"PrintCAD").glob("*.py")):
     assert f'"{py.name}"' in items["Install-PrintCAD.FCMacro"].decode()
     items["PrintCAD/"+py.name]=py.read_bytes()
-assert len(items)==78
+assert len(items)==79
 for removed in ("chat","bridge","mcp","plan"):
     assert "PrintCAD/printcad_"+removed+".py" not in items
 meta=ElementTree.fromstring(items["PrintCAD/package.xml"])
@@ -61,7 +61,7 @@ items["SHA256SUMS.txt"]="".join(f"{digest(v)}  {k}\n" for k,v in sorted(items.it
 out=base/(name+".zip")
 with zipfile.ZipFile(out,"w") as z:
     for key,data in sorted(items.items()):
-        meta=zipfile.ZipInfo(key,(2026,12,30,0,0,0))
+        meta=zipfile.ZipInfo(key,(2026,12,31,0,0,0))
         meta.create_system=0
         z.writestr(meta,data,compress_type=zipfile.ZIP_DEFLATED)
 with zipfile.ZipFile(out) as z:

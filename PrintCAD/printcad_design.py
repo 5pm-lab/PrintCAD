@@ -367,7 +367,7 @@ def title(dock):
     logo.setPixmap((mark if not mark.isNull() else icon("cube")).pixmap(28,28))
     row.addWidget(logo)
     row.addWidget(label("PrintCAD","brand"))
-    row.addWidget(label("1.0.0-rc.28"))
+    row.addWidget(label("1.0.0-rc.29"))
     row.addStretch()
     row.addWidget(label("単位  mm"))
     dock.setTitleBarWidget(w)

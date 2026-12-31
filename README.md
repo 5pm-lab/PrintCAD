@@ -2,9 +2,9 @@
 
 寸法を入力してケースとふたを作り、部品の重なりを確認してSTLに書き出せる、日本語のワークベンチです。
 
-**main の開発版は Windows 版 FreeCAD 26.3 で動作確認しています。** [最新の操作ガイド](https://github.com/5pm-lab/PrintCAD/blob/main/docs/PrintCAD-QuickControls-JA.md) で辺の一括選択、位置固定、加工の一時停止、穴の寸法連動を確認できます。GitHub Releases の配布版とは機能が異なります。
+**この版は Windows 版 FreeCAD 26.3 で動作確認しています。** [最新の操作ガイド](docs/PrintCAD-QuickControls-JA.md) で辺の一括選択、位置固定、加工の一時停止、穴の寸法連動を確認できます。
 
-**v1.0.0-rc.28 正式公開候補版**　·　[GitHubで公開中の評価版](https://github.com/5pm-lab/PrintCAD/releases)
+**v1.0.0-rc.29 正式公開候補版**　·　[GitHubで公開中の評価版](https://github.com/5pm-lab/PrintCAD/releases)
 
 [動画で見る](docs/PrintCAD-first-sketch.mp4)　·　[練習モデル8点](examples/README.md)　·　[English quick start](docs/Quickstart-EN.md)　·　[更新履歴](CHANGELOG.md)
 
@@ -107,12 +107,12 @@ D字形を作るには「輪郭」で直線を1本描き、「次の辺」で「
 
 ## RC21 の確認手順
 
-1. ZIP を新しいフォルダに展開し、「はじめに.html」を開きます。導入後は FreeCAD を再起動し、パネルで 1.0.0-rc.28 を確認します。
+1. ZIP を新しいフォルダに展開し、「はじめに.html」を開きます。導入後は FreeCAD を再起動し、パネルで 1.0.0-rc.29 を確認します。
 2. 「便利」→「ベッド寸法」で幅と奥行きを設定します。設定は同じユーザー環境で保持されます。高さは別途確認します。
 3. 新規文書で「ケースと蓋」を試し、FCStd に保存して開き直します。印刷用には対象の立体を選んで STL を保存します。
 4. 問題があれば FreeCAD の版、操作順、期待した結果と実際の結果を記録してください。公開する画像やファイルから個人情報を取り除いてください。
 
-## 1.0.0-rc.28の操作ガイド
+## 1.0.0-rc.29の操作ガイド
 
 「便利」→「はじめての使い方」でいつでも練習できます。検索欄に「ベッド」「使い方」「初級」を入力すると各設定に直接移れます。検索欄の × で元の分類に戻ります。
 
@@ -269,7 +269,7 @@ D字形を作るには「輪郭」で直線を1本描き、「次の辺」で「
 
 > 正式公開候補版です。作業中のファイルは先に保存してください。実機での印刷成功例があります。すべての形状や印刷条件での精度・強度は未検証です。印刷前にスライサーでサイズや配置を確認してください。
 
-開発版の確認環境は Windows 版 FreeCAD 26.3 です。MITライセンスを適用しています。全文は [LICENSE](LICENSE) をご覧ください。まず「はじめに.html」を開いてください。FreeCAD 付属の Python、Coin、Part、MeshPart を使用。
+この版の確認環境は Windows 版 FreeCAD 26.3 です。MITライセンスを適用しています。全文は [LICENSE](LICENSE) をご覧ください。まず「はじめに.html」を開いてください。FreeCAD 付属の Python、Coin、Part、MeshPart を使用。
 
 ## 画面の使い方
 
@@ -287,7 +287,7 @@ D字形を作るには「輪郭」で直線を1本描き、「次の辺」で「
 
 ## 導入と解除
 
-1. FreeCAD のワークベンチ一覧に PrintCAD があれば選択し、パネル上部で 1.0.0-rc.28 を確認します。付属マクロは確認後にPythonファイル、ロゴ、package.xml、LICENSE、権利表示、安全ガイドを導入し、既存版があればModの隣に日時入りでバックアップします。以下は手動の手順です。
+1. FreeCAD のワークベンチ一覧に PrintCAD があれば選択し、パネル上部で 1.0.0-rc.29 を確認します。付属マクロは確認後にPythonファイル、ロゴ、package.xml、LICENSE、権利表示、安全ガイドを導入し、既存版があればModの隣に日時入りでバックアップします。以下は手動の手順です。
 2. 未導入・旧版の場合、対象の FreeCAD で「表示」から Python コンソールを開き、`print(App.getUserAppDataDir())` と入力してフォルダを確認します。1.0 の標準は `%APPDATA%\FreeCAD` です。1.1 は移行方法により保存場所が異なるため、表示された実際のパスを使います。
 3. FreeCAD を終了し、そのフォルダの Mod 内に ZIP 内の PrintCAD フォルダをコピーします。Mod がなければ作成し、既存版は先に Mod の外に退避します。Mod/PrintCAD/InitGui.py があれば配置完了です。再起動して PrintCAD を選択します。
 4. 解除するときは別のワークベンチに切り替え、終了してから PrintCAD フォルダを Mod の外へ移動します。

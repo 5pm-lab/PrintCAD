@@ -3,8 +3,8 @@
   <name>PrintCAD</name>
   <description>Japanese workbench for designing 3D-printable parts, jigs and enclosures.</description>
   <icon>PrintCAD.svg</icon>
-  <version>1.0.0-rc.28</version>
-  <date>2026-12-30</date>
+  <version>1.0.0-rc.29</version>
+  <date>2026-12-31</date>
   <maintainer>5PM Lab</maintainer>
   <license file="LICENSE">MIT</license>
   <url type="repository" branch="main">https://github.com/5pm-lab/PrintCAD</url>

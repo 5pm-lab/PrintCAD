@@ -12,7 +12,11 @@ function Invoke-PrintCADCheck {
         Copy-Item -LiteralPath $installed -Destination $mod -Recurse
     }
     Write-Output "RUN $Script $Parameters"
-    & $FreeCADPython -B -u $Script @Parameters
+    if ($Script -eq 'check_distribution.py') {
+        & $FreeCADPython -B -u -c "import runpy;runpy.run_path('check_distribution.py')" @Parameters
+    } else {
+        & $FreeCADPython -B -u $Script @Parameters
+    }
     if ($LASTEXITCODE -ne 0) {
         if ($Script -in @('check_distribution.py','smoke.py')) { throw "$Script failed ($LASTEXITCODE)" }
         $failures.Add($Script)
@@ -21,8 +25,8 @@ function Invoke-PrintCADCheck {
 }
 try {
     $failures=[System.Collections.Generic.List[string]]::new()
-    $zip='PrintCAD-v1.0.0-rc.27-MIT.zip'
-    $expected=(Get-Content -Raw 'PrintCAD-v1.0.0-rc.27-MIT.sha256').Split(' ')[0]
+    $zip='PrintCAD-v1.0.0-rc.29-MIT.zip'
+    $expected=(Get-Content -Raw 'PrintCAD-v1.0.0-rc.29-MIT.sha256').Split(' ')[0]
     if ((Get-FileHash -LiteralPath $zip).Hash -ne $expected) { throw 'ZIP hash mismatch' }
     $run=[guid]::NewGuid().ToString('N')
     $env:FREECAD_USER_HOME=Join-Path $env:TEMP "PrintCAD-092-dist-$run"

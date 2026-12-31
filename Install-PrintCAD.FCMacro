@@ -36,7 +36,7 @@ def install_printcad():
         elif filename=="package.xml":
             from xml.etree import ElementTree
             meta=ElementTree.parse(path).getroot()
-            if meta.findtext("{*}name")!="PrintCAD" or meta.findtext("{*}version")!="1.0.0-rc.28":
+            if meta.findtext("{*}name")!="PrintCAD" or meta.findtext("{*}version")!="1.0.0-rc.29":
                 raise ValueError("配布ファイルの版が一致しません。ZIPを展開し直してください。")
         else:
             from xml.etree import ElementTree
@@ -48,7 +48,7 @@ def install_printcad():
         raise ValueError("リンク先への上書きはできません。手動で導入してください。")
     if dest.is_symlink() or (dest.exists() and not (dest/"InitGui.py").is_file()):
         raise ValueError("既存フォルダが標準のPrintCAD構成ではありません。退避してから再試行してください。")
-    question = "PrintCAD 1.0.0-rc.28 の導入先\n"+str(dest)
+    question = "PrintCAD 1.0.0-rc.29 の導入先\n"+str(dest)
     if dest.exists():
         question += "\n元のフォルダは更新前にバックアップします。"
     if Q.QMessageBox.question(parent,"PrintCAD",question,Q.QMessageBox.Yes|Q.QMessageBox.No,Q.QMessageBox.No)!=Q.QMessageBox.Yes:
