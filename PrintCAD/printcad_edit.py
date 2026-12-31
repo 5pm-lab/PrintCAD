@@ -19,12 +19,16 @@ VIEWS={"斜め":"viewAxonometric","上面":"viewTop","正面":"viewFront","右�
        "左側":"viewLeft","背面":"viewRear","底面":"viewBottom"}
 
 def editable(obj,key):
-    return ("ReadOnly" not in obj.getEditorMode(key)
+    return (not (key=="Placement" and getattr(obj,"PrintCADFixed",False)) and "ReadOnly" not in obj.getEditorMode(key)
             and not any(k.split(".")[0]==key for k,_ in obj.ExpressionEngine))
 
 def source(obj):
     if obj.TypeId in M.dims:
         return obj,M.dims[obj.TypeId]
+    import printcad_finish as F
+    root,steps=F.chain(obj)
+    if steps and root and root.TypeId in ("Part::Box","Part::Cylinder"):
+        return root,M.dims[root.TypeId]
     params=[p for p in obj.OutListRecursive if p.TypeId=="App::VarSet"
             and all(hasattr(p,k) for k in CASE)]
     if len(params)==1:
@@ -86,24 +90,33 @@ def anchors(box,i):
 
 def targets(obj,i):
     result=[]
+    spans=[]
     for other in obj.Document.Objects:
         if other==obj or not hasattr(other,"Shape") or not other.Visibility or other.Shape.isNull():
             continue
         if not other.Shape.Solids or obj in other.OutListRecursive or other in obj.OutListRecursive:
             continue
         box=other.Shape.BoundBox
+        spans.append(bounds(box,i))
         result.extend((v,other.Label+" "+name) for v,name in zip(anchors(box,i),("端","中心","端")))
         if len(other.Shape.Faces)<=150:
             for face in other.Shape.Faces:
+                if isinstance(face.Surface,Part.Cylinder) and abs(face.Surface.Axis[i])<1e-6:
+                    result.append((face.Surface.Center[i],other.Label+" 円筒中心"))
                 if isinstance(face.Surface,Part.Plane) and abs(face.normalAt(0,0)[i])>.999999:
                     v=face.CenterOfMass[i]
                     if all(abs(v-ref)>1e-6 for ref in anchors(box,i)):
                         result.append((v,other.Label+" 面"))
+    spans.sort()
+    size=bounds(obj.Shape.BoundBox,i)
+    for (_,end),(start,_) in zip(spans,spans[1:]):
+        if start-end>=size[1]-size[0]:
+            result.append(((end+start)/2,"等間隔"))
     return result
 
 def movement(delta,refs,candidates,step,tolerance):
     # Grid uses the lower bound, so off-grid placements can be realigned.
-    closest=min(((abs(v-r-delta),v-r,label) for v,label in candidates for r in refs),default=None)
+    closest=min(((abs(v-r-delta),v-r,label) for v,label in candidates for r in (refs[1:2] if label=='等間隔' else refs)),default=None)
     if closest and closest[0]<=tolerance:
         return closest[1],closest[2]
     if step:
@@ -170,7 +183,7 @@ class Grip(Q.QPushButton):
         name="XYZ"[self.axis]+" 軸を移動"
         hint=("右へドラッグで＋X" if self.axis==0 else "上へドラッグで＋"+"YZ"[self.axis-1]) if depth else "矢印に沿ってドラッグ"
         self.setAccessibleName(name)
-        self.setToolTip(name+"　"+hint+"  ·  Altで複製  ·  Tabで位置入力")
+        self.setToolTip(name+"　"+hint+"  ·  Altで複製・ホイールで個数  ·  Ctrl+Dで反復  ·  Tabで位置入力")
 
     def mousePressEvent(self,event):
         if event.button()==C.Qt.LeftButton:
@@ -216,6 +229,16 @@ class Grip(Q.QPushButton):
         super().focusOutEvent(event)
 
 
+def mass_properties(shape,density):
+    # Sum individual solids. Empty cavities in each BREP have already been removed.
+    parts=[(s.Volume,s.CenterOfMass) for s in shape.Solids if s.Volume>1e-9]
+    volume=sum(v for v,_ in parts)
+    if not volume:
+        return None
+    center=sum((c*(v/volume) for v,c in parts),V())
+    return volume/1000,volume*density/1000,center
+
+
 class Editor:
     def __init__(self,panel,prefs):
         self.panel=panel
@@ -228,8 +251,9 @@ class Editor:
         self.corner.setToolTip("角をドラッグして横幅・奥行を同時に変更。ダブルクリックで詳細。")
         self.grips.append(self.corner)
         self.bar=Q.QFrame(self.main)
-        self.bar.setStyleSheet(D.STYLE+"QFrame#bar{background:#f4f7fa;border:1px solid #c7d4df;border-radius:8px;} QPushButton{font-size:12px;min-height:24px;padding:1px 5px;}")
+        self.bar.setStyleSheet(D.STYLE+"QFrame#bar{background:#f1f5f8;border:1px solid #afc5d1;border-radius:10px;} QPushButton{font-size:12px;min-height:24px;padding:1px 5px;}")
         self.bar.setObjectName("bar")
+        D.shadow(self.bar)
         self.rows=Q.QVBoxLayout(self.bar)
         self.rows.setContentsMargins(4,4,4,4)
         self.rows.setSpacing(2)
@@ -307,6 +331,9 @@ class Editor:
         self.direct=Direct.Direct(self,Grip,project)
         self.guides=Direct.Guides(self.main)
         self.make_properties()
+        from printcad_interaction import Controls,Frame
+        self.frame=Frame(self,Grip)
+        self.controls=Controls(self)
 
     def toggle_keys(self,checked):
         self.prefs.SetBool("ShowKeyGuide",checked)
@@ -326,10 +353,14 @@ class Editor:
             width=310
         if self.dragging:
             items=(("S","スナップ"),("Shift","微調整"),("Tab","詳細" if self.dragging==self.corner else "数値入力"),("Esc","取消"))
+        elif self.edge_selection():
+            items=((("クリック","辺を追加・解除") if self.controls.mode.currentIndex()==3 else ("Ctrl","辺を追加")),("↔","左右ドラッグ"),("Tab","数値入力"))
         elif self.obj and self.handles.isChecked() and self.obj.Document and editable(self.obj,"Placement"):
             items=(("Ctrl+Z","戻す"),("Ctrl","追加選択"),("Alt","軸をドラッグで複製"))
         else:
             items=(("Ctrl+Z","戻す"),("Ctrl+S","保存"),("Ctrl","クリックで追加選択"))
+        if not self.dragging and getattr(self,"pie_key",""):
+            items=items+((self.pie_key,"パイメニュー"),)
         show=self.key_toggle.isChecked()
         mode=(items,show,width)
         if mode==self.key_mode:
@@ -381,6 +412,7 @@ class Editor:
         return "スナップ "+(f"{self.step():g} mm" if enabled else "OFF")
 
     def view_change(self,index):
+        self.controls.remember()
         name=self.views.itemText(index)
         self.views.setCurrentIndex(0)
         if name=="全体表示":
@@ -400,6 +432,7 @@ class Editor:
             return
         if self.dragging or not self.current() or self.obj.Document.HasPendingTransaction:
             return
+        self.quantity=1
         self.copying=grip.moving and bool(mods & C.Qt.AltModifier)
         self.moving=self.obj
         self.dragging=grip
@@ -408,7 +441,9 @@ class Editor:
         grip.origin=pos
         grip.setFocus()
         i=grip.axis
-        self.base=self.obj.Placement
+        self.base=App.Placement(self.obj.Placement)
+        if grip in self.frame.buttons:
+            self.frame.begin(self,grip)
         if grip==self.corner:
             self.start=(value(self.obj,"Length"),value(self.obj,"Width"))
         elif grip.moving:
@@ -418,13 +453,16 @@ class Editor:
                             and hasattr(o,"Shape") and not o.Shape.isNull() and o.Shape.Solids
                             and self.obj not in o.OutListRecursive and o not in self.obj.OutListRecursive]
             self.start=self.base.Base[i]
-        else:
+        elif grip not in self.frame.buttons:
             self.start=value(self.obj,grip.key)
         self.direction=grip.direction
+        self.layout()
 
     def drag(self,pos,mods):
         self.last_drag=(pos,mods)
         grip=self.dragging
+        if grip and grip.origin is not None:
+            pos=grip.origin+(pos-grip.origin)*self.prefs.GetFloat("DragGain",1.)
         if not grip:
             return
         if self.direct.dragging:
@@ -441,15 +479,23 @@ class Editor:
                 self.copying=self.copying or (grip.moving and bool(mods & C.Qt.AltModifier))
                 self.doc.openTransaction("複製して移動" if self.copying else "移動" if grip.moving else "伸縮")
                 self.in_transaction=True
+                self.controls.tools.hide()
+                self.panel.highlighting.clear()
+                self.controls.ghost(self.obj.Shape)
                 if self.copying:
                     self.moving=self.doc.copyObject(self.obj,True)
+                    self.copy_alpha=self.moving.ViewObject.Transparency
+                    if self.controls.Ghost.isChecked():
+                        self.moving.ViewObject.Transparency=55
                     self.neighbors.append(self.obj)
                     if self.magnet.isChecked():
                         self.targets.extend((v,self.obj.Label+" 端") for v in (self.refs[0],self.refs[2]))
             fine=mods & C.Qt.ShiftModifier
             step=self.step() if self.snap.isChecked() and not fine else 0
             label=""
-            if grip==self.corner:
+            if grip in self.frame.buttons:
+                text=self.frame.drag(self,grip,diff,fine,step)
+            elif grip==self.corner:
                 (ax,ay),(bx,by)=self.direction
                 det=ax*by-ay*bx
                 x,y=diff.x(),diff.y()
@@ -460,8 +506,10 @@ class Editor:
                 dx,dy=self.direction
                 scale=dx*dx+dy*dy
                 delta=(diff.x()*dx+diff.y()*dy)/scale*(.1 if fine else 1)
-            if grip.moving:
-                delta,label=movement(delta,self.refs,[] if fine else self.targets,step,min(5,7/math.sqrt(scale)))
+            if grip in self.frame.buttons:
+                pass
+            elif grip.moving:
+                delta,label=movement(delta,self.refs,[] if fine else self.targets,step,min(5,self.prefs.GetInt("MagnetPx",7)/math.sqrt(scale)))
                 pose=App.Placement(self.base)
                 pose.Base=self.base.Base+AXES[grip.axis]*delta
                 self.moving.Placement=pose
@@ -473,19 +521,23 @@ class Editor:
                 text=f"{NAMES[grip.key]}  {x:.2f} mm"
             self.doc.recompute()
             if grip.moving:
-                text+=self.guides.display(self,self.moving,grip.axis,project)
+                text+=self.guides.display(self,self.moving,grip.axis,project,label)
+                if self.copying:
+                    text+=f"  ×{self.quantity}（ホイール）"
             self.live.setText(text+("  ·  "+label if label else "")+"  ·  "+self.snap_note(mods))
             self.live.adjustSize()
             self.live.move(self.bar.x(),self.bar.geometry().bottom()+6)
             self.live.show()
             self.live.raise_()
             self.layout()
+            if self.panel.measurements.root is not None:
+                self.panel.measurements.position(self.view,self.obj)
         except Exception as exc:
             self.finish(False)
             self.message(str(exc))
 
     def message(self,text):
-        self.main.statusBar().showMessage(text,5500)
+        self.controls.notice(text,undo="Ctrl+Z" in text,warning="できません" in text or "確認" in text)
 
     def finish(self,commit):
         if self.direct.dragging:
@@ -494,6 +546,7 @@ class Editor:
         grip=self.dragging
         if not grip:
             return
+        self.controls.clear()
         self.dragging=grip.origin=None
         self.update_keys()
         self.live.hide()
@@ -502,10 +555,22 @@ class Editor:
             self.in_transaction=False
             try:
                 if commit and self.current():
+                    if self.copying:
+                        self.moving.ViewObject.Transparency=self.copy_alpha
                     valid(self.moving)
                     if self.copying and (self.moving.Placement.Base-self.base.Base).Length<1e-6:
                         raise ValueError("元の部品と重なっています。離れた位置で複製してください。")
+                    delta=self.moving.Placement.Base-self.base.Base
+                    if self.copying and self.quantity>1:
+                        from printcad_tools import pattern
+                        extra=pattern(self.moving,False,self.quantity,*tuple(delta))
+                        self.doc.recompute()
+                        for obj in extra:
+                            valid(obj)
+                        self.moving=extra[-1]
                     self.doc.commitTransaction()
+                    if grip.moving and delta.Length>1e-6:
+                        self.controls.repeat=(self.doc,delta)
                     if self.copying:
                         Gui.Selection.clearSelection()
                         Gui.Selection.addSelection(self.moving)
@@ -518,6 +583,8 @@ class Editor:
                 except Exception:
                     pass
                 self.message(str(exc))
+        if not self.closed and self.current():
+            self.layout()
 
     def number(self,grip):
         if grip in self.direct.buttons:
@@ -526,7 +593,7 @@ class Editor:
         if not self.current():
             return
         obj=self.obj
-        if grip==self.corner:
+        if grip==self.corner or grip in self.frame.buttons:
             self.finish(False)
             self.open_properties()
             return
@@ -556,7 +623,24 @@ class Editor:
             else:
                 self.apply({key:x})
 
+    def edge_selection(self):
+        return (self.obj is not None and self.handles.isChecked() and self.signature
+                and bool(self.signature[2]) and all(k.startswith("Edge") for k in self.signature[2]))
+
     def layout(self):
+        if self.controls.focused:
+            return
+        if self.dragging:
+            for button in self.grips+self.frame.buttons+self.direct.buttons+[self.direct.parallel]:
+                if button!=self.dragging:
+                    button.hide()
+            return
+        from printcad_interaction import place
+        for b in self.frame.buttons:
+            if b!=self.dragging:
+                b.hide()
+        if hasattr(self,"marker"):
+            self.position_center()
         if self.direct.dragging:
             return
         if not self.handles.isChecked() or not self.area:
@@ -564,18 +648,28 @@ class Editor:
                 g.hide()
             self.direct.hide()
             return
-        occupied=[self.bar.geometry(),self.panel.gridBox.geometry()]
+        occupied=[self.bar.geometry(),self.panel.gridBox.geometry(),self.controls.strip.geometry()]
+        if self.controls.history.isVisible():
+            occupied.append(self.controls.history.geometry())
+        if self.controls.tools.isVisible():
+            occupied.append(self.controls.tools.geometry())
         offset=self.area.mapTo(self.main,C.QPoint())
         screen=C.QRect(offset,self.area.size()).adjusted(3,3,-3,-3)
         self.direct.layout(occupied,offset,screen)
-        if not self.obj:
+        if not self.obj or self.edge_selection():
             for g in self.grips:
                 g.hide()
             return
         obj=self.obj
         center=obj.Shape.BoundBox.Center
         keys=M.dims.get(obj.TypeId,())
+        framed=self.controls.Frame.isChecked() and not self.signature[2]
+        if framed:
+            self.frame.layout(self,offset,screen,occupied)
         for g in self.grips:
+            if framed and (g==self.corner or (g.axis<2 and (g.moving or obj.TypeId=="Part::Box"))):
+                g.hide()
+                continue
             i=g.axis
             if g==self.corner:
                 if obj.TypeId!="Part::Box" or not all(editable(obj,k) for k in ("Length","Width")):
@@ -611,6 +705,9 @@ class Editor:
                 length=value(obj,g.key)
                 anchor=center+direction*(length*.5)
                 text=f"{NAMES[g.key]} {length:g}"
+                if g.key=="Height":
+                    text="↕ "+text
+                    g.setStyleSheet("QPushButton{font:bold 12px 'Yu Gothic UI';color:white;background:#225fa5;border:1px solid white;border-radius:10px;padding:2px 5px;} QPushButton:hover{background:#174374;}")
             p=project(self.view,self.area,anchor)
             if g!=self.corner:
                 dp=project(self.view,self.area,anchor+direction*10)-p
@@ -622,20 +719,18 @@ class Editor:
                         dp=C.QPoint(10,0)
                     g.direction=(dp.x()/10,dp.y()/10)
             g.setText(text)
-            g.setFixedSize(22 if g==self.corner else 50 if g.moving else g.fontMetrics().horizontalAdvance(text)+20,25)
+            pad=4*(self.prefs.GetInt("GripSize",1)-1)
+            g.setFixedSize((22 if g==self.corner else 50 if g.moving else g.fontMetrics().horizontalAdvance(text)+20)+pad,25+pad)
             rect=C.QRect(C.QPoint(),g.size())
             rect.moveCenter(offset+p)
             rect.moveLeft(max(screen.left(),min(rect.left(),screen.right()-rect.width())))
             rect.moveTop(max(screen.top(),min(rect.top(),screen.bottom()-rect.height())))
-            orig=rect.top()
-            for dy in (0,30,-30,60,-60,90,-90):
-                rect.moveTop(orig+dy)
-                if screen.contains(rect) and not any(rect.intersects(box) for box in occupied):
-                    break
-            else:
+            mid=project(self.view,self.area,center)
+            if (mid-p).manhattanLength()<26:
+                rect.translate((1 if p.x()>=mid.x() else -1)*(20+rect.width()//2),0)
+            if not place(rect,screen,occupied):
                 g.hide()
                 continue
-            occupied.append(rect)
             g.setGeometry(rect)
             g.show()
             g.raise_()
@@ -659,6 +754,51 @@ class Editor:
         self.summary=D.label("")
         self.summary.setWordWrap(True)
         col.addWidget(self.summary)
+        self.mass_toggle=D.button("重量と重心")
+        self.mass_toggle.setCheckable(True)
+        self.mass_toggle.setChecked(self.prefs.GetBool("MassExpanded",False))
+        self.mass_toggle.setAutoDefault(False)
+        col.addWidget(self.mass_toggle)
+        self.mass_panel=Q.QWidget()
+        details=Q.QVBoxLayout(self.mass_panel)
+        details.setContentsMargins(0,0,0,0)
+        col.addWidget(self.mass_panel)
+        self.mass_key=None
+        self.mass_data=None
+        self.material=Q.QComboBox()
+        for title,rho in (("PLA",1.24),("PETG",1.27),("ABS",1.04),("TPU",1.2),("密度を指定",0)):
+            self.material.addItem(title,rho)
+        self.material.setCurrentIndex(max(0,self.material.findText(self.prefs.GetString("MassMaterial","PLA"))))
+        self.density=D.Measure()
+        self.density.setDecimals(3)
+        self.density.setRange(.001,100)
+        self.density.setSuffix(" g/cm³")
+        self.density.setValue(self.prefs.GetFloat("MassDensity",1.24))
+        row=Q.QHBoxLayout()
+        row.addWidget(self.material)
+        row.addWidget(self.density)
+        details.addLayout(row)
+        self.mass_text=D.label("")
+        self.mass_text.setWordWrap(True)
+        details.addWidget(self.mass_text)
+        self.show_center=Q.QCheckBox("重心を3D画面に表示")
+        details.addWidget(self.show_center)
+        self.mass_detail=D.button("質量特性の詳細を開く")
+        self.mass_detail.setAutoDefault(False)
+        self.mass_detail.clicked.connect(lambda *_:Gui.runCommand("Std_MassProperties"))
+        self.mass_detail.setToolTip("FreeCADの標準機能を開きます。上の密度はPrintCAD内の試算専用です。")
+        details.addWidget(self.mass_detail)
+        self.marker=Q.QLabel("⊕",self.main)
+        self.marker.setAlignment(C.Qt.AlignCenter)
+        self.marker.setStyleSheet("background:#ffcb52;color:#322108;border:2px solid white;border-radius:13px;font: bold 18px;")
+        self.marker.setFixedSize(26,26)
+        self.marker.setAttribute(C.Qt.WA_TransparentForMouseEvents)
+        self.marker.hide()
+        self.material.currentIndexChanged.connect(lambda *_:self.update_mass("material"))
+        self.density.valueChanged.connect(self.update_mass)
+        self.show_center.toggled.connect(self.position_center)
+        self.mass_toggle.toggled.connect(self.expand_mass)
+        self.expand_mass(self.mass_toggle.isChecked())
         self.fields={}
         for title,keys in [("寸法   /   mm",list(NAMES)),("位置   /   mm　（配置の基点）","XYZ")]:
             col.addWidget(D.label(title,"subtitle"))
@@ -713,6 +853,7 @@ class Editor:
 
     def visibility(self,on):
         if not on:
+            self.marker.hide()
             self.clear_view()
             self.pending.clear()
             self.snapshot=None
@@ -739,6 +880,9 @@ class Editor:
         owner,keys=source(obj)
         doc.openTransaction("プロパティ変更")
         try:
+            import printcad_finish as F
+            linked=owner!=obj and keys!=CASE and any(k in keys for k in values)
+            saved=F.snapshot(F.chain(obj)[1]) if linked else []
             base=V(obj.Placement.Base)
             for k,x in values.items():
                 if k in "XYZ" and editable(obj,"Placement"):
@@ -747,6 +891,8 @@ class Editor:
                     assign(owner,k,x)
                 else:
                     raise ValueError("式で決まる値は元の形状で変更してください。")
+            if saved:
+                F.replay(doc,saved)
             if keys==CASE:
                 check_case(owner)
             if any(k in values for k in "XYZ"):
@@ -771,17 +917,67 @@ class Editor:
         self.panel.refresh()
         return True
 
+    def expand_mass(self,on):
+        self.prefs.SetBool("MassExpanded",on)
+        self.mass_panel.setVisible(on)
+        self.mass_toggle.setText(("▾ " if on else "▸ ")+"重量と重心")
+        if on and self.props.isVisible():
+            self.update_mass()
+        else:
+            self.marker.hide()
+
+    def position_center(self,*args):
+        if not (self.area and self.mass_panel.isVisible() and self.show_center.isChecked() and self.mass_data):
+            self.marker.hide()
+            return
+        point=project(self.view,self.area,self.mass_data[2])
+        self.marker.move(self.area.mapTo(self.main,point)-C.QPoint(13,13))
+        self.marker.setVisible(self.area.rect().contains(point))
+        self.marker.raise_()
+
+    def update_mass(self,*args):
+        rho=self.material.currentData()
+        self.density.setEnabled(not rho)
+        if rho:
+            self.density.blockSignals(True)
+            self.density.setValue(rho)
+            self.density.blockSignals(False)
+        elif args and args[0]=="material":
+            self.density.setValue(self.prefs.GetFloat("MassDensity",1.24))
+        if args:
+            self.prefs.SetString("MassMaterial",self.material.currentText())
+            if not rho:
+                self.prefs.SetFloat("MassDensity",self.density.value())
+        shape=self.obj.Shape if self.obj and hasattr(self.obj,"Shape") else None
+        rho=self.density.value()
+        if shape is None or shape.isNull():
+            self.mass_key=self.mass_data=None
+        elif not self.mass_key or self.mass_key[0]!=rho or not shape.isSame(self.mass_key[1]):
+            self.mass_key=(rho,shape)
+            self.mass_data=mass_properties(shape,rho)
+        self.show_center.setEnabled(bool(self.mass_data))
+        self.mass_detail.setEnabled(bool(self.mass_data))
+        if self.mass_data:
+            vol,mass,c=self.mass_data
+            self.mass_text.setText(f"体積 {vol:.2f} cm³　中実 約 {mass:.2f} g\n重心 XYZ  {c.x:.2f}, {c.y:.2f}, {c.z:.2f} mm\n均一な密度で計算。充填率は含みません。")
+        else:
+            self.mass_text.clear()
+        self.position_center()
+
     def update_properties(self,label,ops):
         if not self.props.isVisible():
             return
+        if self.mass_toggle.isChecked():
+            self.update_mass()
         obj=self.obj
         self.name.setText(label+"  ·  "+obj.Label if obj else label)
         owner,keys=source(obj) if obj else (None,())
         values={k:value(owner,k) for k in keys}
         if obj:
             values.update(zip("XYZ",obj.Placement.Base))
+            values["_locked"]=bool(getattr(obj,"PrintCADFixed",False))
             b=obj.Shape.BoundBox
-            self.summary.setText(f"外寸  {b.XLength:.2f} × {b.YLength:.2f} × {b.ZLength:.2f} mm"+
+            self.summary.setText(("元形状と穴が連動  ·  " if keys and owner!=obj and keys!=CASE else "")+f"外寸  {b.XLength:.2f} × {b.YLength:.2f} × {b.ZLength:.2f} mm"+
                                  ("\nケースと蓋の寸法は連動します。" if keys==CASE else ""))
         else:
             self.summary.setText("寸法と位置を編集するには立体を1つ選びます。")
@@ -861,6 +1057,7 @@ class Editor:
             self.update_keys()
             self.bar.move(self.area.mapTo(self.main,C.QPoint(9,8)))
             self.bar.raise_()
+        self.controls.update(sel,ops)
         self.layout()
         self.update_properties(label,ops)
 
@@ -868,9 +1065,10 @@ class Editor:
         self.closed=True
         self.finish(False)
         self.clear_view()
+        self.controls.close()
         self.direct.close()
         self.main.removeDockWidget(self.props)
-        for w in self.grips+[self.bar,self.live,self.props,self.guides]:
+        for w in self.grips+self.frame.buttons+[self.bar,self.live,self.props,self.guides,self.marker]:
             w.hide()
             w.deleteLater()
 

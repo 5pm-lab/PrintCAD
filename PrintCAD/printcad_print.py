@@ -7,7 +7,7 @@ from printcad_core import valid
 import FreeCAD as App
 
 
-def preflight(shape):
+def preflight(shape,limit=1.2,marks=None):
     b=shape.BoundBox
     report=[f"外寸　{b.XLength:.2f} × {b.YLength:.2f} × {b.ZLength:.2f} mm",
             f"立体　{len(shape.Solids)} 個　"+("形状は有効" if shape.isValid() and shape.Solids else "形状を確認してください")]
@@ -18,8 +18,10 @@ def preflight(shape):
     elif not inside(shape):
         report.append("ベッドからはみ出しています。配置を確認してください。")
     try:
-        count,warnings=inspect_walls(shape,1.2)
-        report.append(f"肉厚　{count} 点を測定、1.2 mm 未満の候補 {len(warnings)} 面")
+        count,warnings=inspect_walls(shape,limit)
+        if marks is not None:
+            marks.update({i:"#ce3845" for i,_ in warnings})
+        report.append(f"肉厚　{count} 点を測定、{limit:g} mm 未満の候補 {len(warnings)} 面")
         if warnings:
             report.append("薄い候補　"+"、".join(f"面{i}（{v:.2f} mm）" for i,v in sorted(warnings,key=lambda x:x[1])[:5]))
     except Exception:
@@ -36,6 +38,9 @@ def preflight(shape):
                 over.append(i)
         except Exception:
             continue
+    if marks is not None:
+        for i in over:
+            marks.setdefault(i,"#ee8832")
     report.append(f"下向きの面（約45°以上）　{len(over)} 面"+("　面"+", ".join(map(str,over[:8])) if over else ""))
     report.append("現在の向きでの部分測定です。サポートの要否と薄い壁はスライサーで確認してください。")
     return "\n".join(report)
@@ -197,3 +202,95 @@ def split(a,limit=175,kind=0,diam=4,depth=5,gap=.2):
         if max(bb.XLength,bb.YLength,bb.ZLength)>limit+.001:
             raise ValueError("接合部を含めると上限を超えます。")
     return list(chunks.values()),pins
+
+def check_dialog(panel,objects):
+    from printcad_paint import Preview
+    import printcad_design as D
+    from printcad_design import Q,G,C
+    prefs=App.ParamGet("User parameter:BaseApp/Preferences/PrintCAD")
+    dlg=Q.QDialog(panel)
+    dlg.setWindowTitle("印刷チェック")
+    dlg.setStyleSheet(D.STYLE)
+    dlg.resize(860,540)
+    main=Q.QVBoxLayout(dlg)
+    main.addWidget(D.processing("印刷チェック　·　現在の向きで試算","STL出力"))
+    options=Q.QHBoxLayout()
+    main.addLayout(options)
+    fields=[]
+    for title,key,default in (("ノズル径","Nozzle",.4),("積層ピッチ","LayerPitch",.2)):
+        options.addWidget(D.label(title))
+        f=D.Measure()
+        f.setRange(.01,5)
+        f.setDecimals(3)
+        f.setSingleStep(.05)
+        f.setSuffix(" mm")
+        f.setValue(prefs.GetFloat(key,default))
+        fields.append((key,f))
+        options.addWidget(f)
+    update=Q.QPushButton("再チェック")
+    options.addWidget(update)
+    body=Q.QHBoxLayout()
+    main.addLayout(body,1)
+    view=Preview()
+    body.addWidget(view,3)
+    report=Q.QTextBrowser()
+    report.setStyleSheet("QTextBrowser{background:white;color:#193446;padding:7px;border:1px solid #a3bdc7}")
+    body.addWidget(report,2)
+    main.addWidget(D.label("赤  薄い壁　　橙  下向き　　紫  ベッドから浮く立体　　赤枠  ベッド範囲外　　ドラッグで回転"))
+    close=Q.QDialogButtonBox(Q.QDialogButtonBox.Close)
+    close.rejected.connect(dlg.reject)
+    main.addWidget(close)
+    def run():
+        shape=objects[0].Shape if len(objects)==1 else Part.makeCompound([obj.Shape for obj in objects])
+        width,pitch=[field.value() for key,field in fields]
+        marks={}
+        limit=round(3*width,5)
+        text=preflight(shape,limit,marks)
+        lines=[f"肉厚の目安はノズル径の3倍（{limit:g} mm）",text]
+        lifted=[s for s in shape.Solids if s.BoundBox.ZMin>pitch+.001]
+        lines.append(f"ベッドから1層以上離れた立体　{len(lifted)} 個")
+        if shape.BoundBox.ZMin<-.001:
+            lines.append("ベッドより下にある部分があります。")
+        if pitch>width:
+            lines.append("積層ピッチがノズル径を超えています。設定を確認してください。")
+        for i,obj in enumerate(objects[:8]):
+            for other in objects[:i]:
+                gap=obj.Shape.distToShape(other.Shape)[0]
+                lines.append(f"{obj.Label} ↔ {other.Label}　最短 {gap:.3f} mm" if gap>1e-6 else f"{obj.Label} ↔ {other.Label}　接触または重なり")
+        if len(objects)>8:
+            lines.append("すき間は先頭8部品まで測定")
+        view.set_shape(shape)
+        w,d=bed_size()
+        view.outside=set()
+        index={}
+        floating={face.hashCode() for solid in lifted for face in solid.Faces}
+        j=0
+        for face in view.faces:
+            if id(face) in index:
+                continue
+            j+=1
+            index[id(face)]=j
+            b=face.BoundBox
+            if b.XMin<-.001 or b.XMax>w+.001 or b.YMin<-.001 or b.YMax>d+.001:
+                view.outside.add(id(face))
+            if floating and face.hashCode() in floating:
+                marks[j]="#904bd8"
+        def color(face,light):
+            return G.QColor(marks.get(index[id(face)],"#6291a3")).lighter(int(80+40*light))
+        view.part_color=color
+        report.setPlainText("\n\n".join(lines))
+        for key,field in fields:
+            prefs.SetFloat(key,field.value())
+    def refresh(*_):
+        try:
+            run()
+        except Exception as exc:
+            report.setPlainText("測定できませんでした。"+str(exc))
+    update.clicked.connect(refresh)
+    for _,field in fields:
+        field.valueChanged.connect(lambda *_:report.setPlainText("設定が変わりました。「再チェック」を押してください。"))
+    try:
+        refresh()
+        dlg.exec()
+    finally:
+        dlg.deleteLater()

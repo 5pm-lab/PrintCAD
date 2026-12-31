@@ -13,7 +13,7 @@ class Dimension(Q.QLabel):
         super().__init__(panel.parentWidget())
         self.panel,self.axis=panel,axis
         self.setCursor(C.Qt.PointingHandCursor)
-        self.setStyleSheet("QLabel{background:#fff3ce;color:#66420c;border:1px solid #d8a445;border-radius:5px;padding:3px 6px;font:600 12px 'Yu Gothic UI';} QLabel:hover{background:#ffd775;}")
+        self.setStyleSheet("QLabel{background:rgba(255,255,255,224);color:#28465b;border:1px solid #89a7b7;border-radius:5px;padding:3px 6px;font:600 12px 'Yu Gothic UI';} QLabel:hover{background:#d8f3ef;} QLabel[editing=true]{background:#145ab0;color:white;border-color:white;}")
         self.hide()
 
     def mouseDoubleClickEvent(self,event):
@@ -150,10 +150,10 @@ def dimensions(b,anchors=None,keys=()):
     pick.style=coin.SoPickStyle.UNPICKABLE
     group.addChild(pick)
     colour=coin.SoBaseColor()
-    colour.rgb=(1.0,0.69,0.18)
+    colour.rgb=(.32,.53,.63)
     group.addChild(colour)
     style=coin.SoDrawStyle()
-    style.lineWidth=2
+    style.lineWidth=1
     group.addChild(style)
     font=coin.SoFont()
     font.size=15
@@ -183,7 +183,7 @@ def dimensions(b,anchors=None,keys=()):
         loc.translation.setValue(*tuple((u+v)*.5+offset*.22))
         text=coin.SoText2()
         text.justification=coin.SoText2.CENTER
-        text.string.setValue(f"{label}  {delta.Length:.2f} mm")
+        text.string.setValue(f"{label}  {round(delta.Length,2):g} mm")
         tag.addChild(loc)
         tag.addChild(text)
         group.addChild(tag)
@@ -206,14 +206,23 @@ class Overlay:
             return
         offset=area.mapTo(e.main,C.QPoint())
         bounds=C.QRect(offset,area.size())
-        occupied=[g.geometry() for g in e.grips+e.direct.buttons+[e.bar,self.panel.gridBox] if g.isVisible()]
+        occupied=[g.geometry() for g in e.grips+e.frame.buttons+e.direct.buttons+[e.bar,e.controls.strip,e.controls.tools,e.live,self.panel.gridBox] if g.isVisible()]
         for tag,key,point in zip(self.labels,self.keys,self.anchors):
             if not key:
                 tag.hide()
                 continue
             tag.obj,tag.key=obj,key
             axis="XYZ"[tag.axis]
-            tag.setText(f"{axis}  {getattr(obj.Shape.BoundBox,axis+'Length'):.2f} mm")
+            length=f"{getattr(obj.Shape.BoundBox,axis+'Length'):.2f}".rstrip("0").rstrip(".")
+            tag.setText(f"{axis}  {length} mm")
+            grip=e.dragging
+            pair=getattr(grip,"pair",None)
+            active=bool(grip and (tag.axis<2 and pair and (pair[tag.axis] or grip.moving)
+                        or grip in e.grips and (grip.axis==tag.axis or grip==e.corner and tag.axis<2)))
+            if tag.property("editing")!=active:
+                tag.setProperty("editing",active)
+                tag.style().unpolish(tag)
+                tag.style().polish(tag)
             tag.setToolTip("ダブルクリックで"+("直径" if key=="Radius" else "寸法")+"を変更")
             tag.adjustSize()
             rect=C.QRect(C.QPoint(),tag.size())
@@ -299,9 +308,19 @@ class SelectionColor:
             self.root.removeChild(self.group)
         self.root=self.group=self.key=None
 
-    def update(self,view,items):
+    def update(self,view,items,hover=None):
+        preview=bool(hover and not items)
+        if preview:
+            from types import SimpleNamespace
+            obj,name=hover
+            try:
+                if obj.Document==App.ActiveDocument and obj.Visibility:
+                    items=[SimpleNamespace(Object=obj,SubElementNames=[name],SubObjects=[obj.Shape.getElement(name)])]
+            except (RuntimeError,ReferenceError,Part.OCCError):
+                return self.clear()
         root=view.getSceneGraph() if items and hasattr(view,"getSceneGraph") else None
         key=tuple((s.Object.Name,s.Object.Shape.hashCode(),tuple(s.SubElementNames),s.Object.Visibility) for s in items)
+        key=(preview,key)
         if root==self.root and self.key==key:
             return
         self.clear()
@@ -323,24 +342,31 @@ class SelectionColor:
         offset.units=-2
         group.addChild(offset)
         style=coin.SoDrawStyle()
-        style.lineWidth=4
+        style.lineWidth=5 if preview else 4
         style.pointSize=10
         group.addChild(style)
         for s in items:
             if not s.Object.Visibility:
                 continue
-            for sub in s.SubObjects:
-                if sub.ShapeType not in ("Face","Edge","Vertex"):
+            whole=not s.SubElementNames
+            if whole and (len(s.Object.Shape.Edges)>1800 or s.Object.ViewObject.Transparency>0):
+                continue
+            for sub in ([s.Object.Shape] if whole else s.SubObjects):
+                if not whole and sub.ShapeType not in ("Face","Edge","Vertex"):
                     continue
                 node=coin.SoSeparator()
-                if sub.ShapeType=="Face":
+                if whole or sub.ShapeType=="Face":
                     fill=coin.SoSeparator()
                     mode=coin.SoTransparencyType()
                     mode.value=coin.SoTransparencyType.BLEND
                     fill.addChild(mode)
                     mat=coin.SoMaterial()
-                    mat.diffuseColor=(1,.57,.08)
-                    mat.transparency=.38
+                    if whole:
+                        shading=coin.SoLightModel()
+                        shading.model=coin.SoLightModel.PHONG
+                        fill.addChild(shading)
+                    mat.diffuseColor=(.44,.69,.92) if whole else (1,.67,.29)
+                    mat.transparency=.53 if preview else .16 if whole else .22
                     fill.addChild(mat)
                     vertices,triangles=sub.tessellate(max(.03,sub.BoundBox.DiagonalLength/450))
                     points=coin.SoCoordinate3()
@@ -352,8 +378,17 @@ class SelectionColor:
                     fill.addChild(faces)
                     node.addChild(fill)
                 color=coin.SoBaseColor()
-                color.rgb=(.96,.25,.015)
+                if whole:
+                    outline=coin.SoDrawStyle()
+                    outline.lineWidth=1.6
+                    node.addChild(outline)
+                color.rgb=(.97,.59,.24) if preview else (.08,.32,.62) if whole else (.05,.40,.78) if sub.ShapeType=='Edge' else (.94,.32,.04)
                 node.addChild(color)
+                if sub.ShapeType=="Edge" and not preview and sub.Length>1e-7:
+                    marker=coin.SoCoordinate3()
+                    marker.point.setValue(*tuple(sub.valueAt(sub.getParameterByLength(sub.Length/2))))
+                    node.addChild(marker)
+                    node.addChild(coin.SoPointSet())
                 if sub.ShapeType=="Vertex":
                     coords=coin.SoCoordinate3()
                     coords.point.setValue(*tuple(sub.Point))

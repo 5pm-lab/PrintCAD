@@ -23,7 +23,7 @@ def axis_basis(axis):
     return right,up
 
 def unlocked(obj,key):
-    return ("ReadOnly" not in obj.getEditorMode(key) and
+    return (not (key=="Placement" and getattr(obj,"PrintCADFixed",False)) and "ReadOnly" not in obj.getEditorMode(key) and
             not any(k.split(".")[0]==key for k,_ in obj.ExpressionEngine))
 
 def round_index(obj,sub):
@@ -78,8 +78,9 @@ class Feature:
     """A snapshot of the selected feature taken before the first edit."""
     def __init__(self,obj,name):
         self.obj=obj
-        self.name=name
-        self.sub=obj.Shape.getElement(name)
+        self.names=(name,) if isinstance(name,str) else tuple(name)
+        self.name=self.names[-1]
+        self.sub=obj.Shape.getElement(self.name)
         self.anchor=self.sub.CenterOfMass
         self.actions=[]
         self.kind=""
@@ -120,7 +121,7 @@ class Feature:
             if unlocked(self.cutter,"Radius"):
                 self.actions.append(("diameter",f"径 {self.r*2:g}","左右にドラッグして直径を変更。Tabで直径を入力"))
             return
-        index=round_index(obj,f)
+        index=round_index(obj,f) if len(self.names)==1 else None
         if index is not None:
             self.kind="round"
             self.idx,self.initial=index
@@ -128,11 +129,18 @@ class Feature:
             self.actions=[("round",f"角丸 R{self.initial:g}","左右にドラッグして半径を変更。Tabで入力")]
         elif f.ShapeType=="Edge":
             self.kind="round"
-            self.actions=[("round","角丸","右にドラッグして角を丸める。Tabで半径を入力")]
+            self.indices=[int(n[4:]) for n in self.names]
+            count=f" {len(self.indices)}本" if len(self.indices)>1 else ""
+            hint="左右ドラッグで調整・ダブルクリックで入力・Escで取消"
+            self.actions=[("round","角丸"+count,hint),("chamfer","面取り"+count,hint)]
+            self.anchor=f.valueAt(f.getParameterByLength(f.Length*.5))
 
     def describe(self,action,amount):
         if action=="center":
             return f"穴　横 {amount[0]:+.2f}　縦 {amount[1]:+.2f} mm"
+        if action in ("round","chamfer"):
+            prefix=f"{len(self.names)}本  ·  " if len(self.names)>1 else ""
+            return prefix+("角丸 R " if action=="round" else "面取り幅 ")+f"{self.actual:g} mm"
         label={"face":"押し出し" if amount>0 else "削り","diameter":"穴径","round":"角丸 R"}[action]
         return f"{label}  {abs(amount):.2f} mm"
 
@@ -146,6 +154,8 @@ class Feature:
                 raise ValueError("削る量を小さくしてください。")
             setattr(obj,key,length+amount)
             if negative:
+                if getattr(obj,"PrintCADFixed",False):
+                    raise ValueError("先に位置固定を解除してください。")
                 pose=App.Placement(self.original)
                 pose.Base=self.original.Base+self.vector*amount
                 obj.Placement=pose
@@ -163,19 +173,25 @@ class Feature:
             self.temp.Shape=shape
             self.tool=tool
             self.result=self.temp
-        elif action=="round":
+        elif action in ("round","chamfer"):
             if amount<.01:
-                raise ValueError("半径を0.01 mm以上にしてください。")
+                raise ValueError("寸法を0.01 mm以上にしてください。")
             if self.initial:
                 edges=self.edges[:]
                 edges[self.idx]=(edges[self.idx][0],amount,amount)
             else:
                 if self.result==obj:
-                    self.result=doc.addObject("Part::Fillet","Round")
+                    kind,key=("Part::Fillet","Round") if action=="round" else ("Part::Chamfer","Chamfer")
+                    self.result=doc.addObject(kind,key)
                     self.result.Base=obj
                     obj.Visibility=False
-                edges=[(int(self.name[4:]),amount,amount)]
-            self.result.Edges=edges
+                edges=[(i,amount,amount) for i in self.indices]
+            from printcad_finish import apply_finish,adjustment
+            actual=apply_finish(self.result,edges,amount,self.idx if self.initial else None)
+            self.actual=actual
+            if actual!=amount:
+                self.notice="  "+adjustment(self.result,amount,actual)
+            return
         elif action in ("center","diameter"):
             radius=self.r if action=="center" else amount/2
             delta=(self.axes[0]*amount[0]+self.axes[1]*amount[1]) if action=="center" else V()
@@ -241,7 +257,7 @@ class Guides(Q.QWidget):
         self.setAttribute(C.Qt.WA_NoSystemBackground)
         self.hide()
 
-    def display(self,editor,moving,axis,project):
+    def display(self,editor,moving,axis,project,label=""):
         area=editor.area
         box=moving.Shape.BoundBox
         pairs=[(other.Shape.BoundBox,other.Label) for other in editor.neighbors if other.Visibility]
@@ -249,10 +265,19 @@ class Guides(Q.QWidget):
             self.hide()
             return ""
         nearest,name=min(pairs,key=lambda pair:(abs((pair[0].Center-box.Center)[axis]),(pair[0].Center-box.Center).Length))
+        if label:
+            nearest,name=next(((b,n) for b,n in pairs if label.startswith(n+" ")),(nearest,name))
         diff=abs((nearest.Center-box.Center)[axis])
         gap=diff-(getattr(nearest,"XYZ"[axis]+"Length")+getattr(box,"XYZ"[axis]+"Length"))/2
         self.aligned=diff<.0005
-        self.ends=[project(editor.view,area,b.Center) for b in (box,nearest)]
+        self.badge=("↔ 等間隔" if label=="等間隔" else "◎ 中心" if label.endswith("中心") or self.aligned else "■ 端点" if label.endswith("端") else label)
+        centers=[b.Center for b in (box,nearest)]
+        if label and label!="方眼":
+            from printcad_edit import anchors
+            a,b=min(((x,y) for x in anchors(box,axis) for y in anchors(nearest,axis)),key=lambda t:abs(t[0]-t[1]))
+            if abs(a-b)<.0005:
+                centers[0][axis],centers[1][axis]=a,b
+        self.ends=[project(editor.view,area,c) for c in centers]
         self.setGeometry(C.QRect(area.mapTo(editor.main,C.QPoint()),area.size()))
         self.show()
         self.raise_()
@@ -271,7 +296,27 @@ class Guides(Q.QWidget):
             painter.setPen(G.QPen(ink,width))
             for p in self.ends:
                 painter.drawEllipse(p,5,5)
+        if self.badge:
+            rect=C.QRect(self.ends[0]+C.QPoint(10,12),C.QSize(painter.fontMetrics().horizontalAdvance(self.badge)+16,24))
+            painter.setBrush(color)
+            painter.setPen(C.Qt.NoPen)
+            painter.drawRoundedRect(rect,5,5)
+            painter.setPen(C.Qt.white)
+            painter.drawText(rect,C.Qt.AlignCenter,self.badge)
         painter.end()
+
+
+def parallel_edges(feature):
+    """Offer a selection shortcut only for straight edges of one solid."""
+    edge=feature.sub
+    shape=feature.shape
+    if (len(feature.names)!=1 or feature.kind!="round" or feature.initial
+            or not isinstance(edge.Curve,Part.Line) or len(shape.Solids)!=1):
+        return ()
+    direction=edge.tangentAt(edge.FirstParameter)
+    return tuple(f"Edge{i}" for i,other in enumerate(shape.Edges,1)
+                 if abs(other.Length-edge.Length)<1e-5 and isinstance(other.Curve,Part.Line)
+                 and direction.cross(other.tangentAt(other.FirstParameter)).Length<1e-6)
 
 
 class Direct:
@@ -280,13 +325,25 @@ class Direct:
         self.project=project
         self.buttons=[grip_class(editor,0,False) for i in range(2)]
         for button in self.buttons:
-            button.setStyleSheet("QPushButton{font:bold 12px 'Yu Gothic UI';color:white;background:#7243a1;"
-                "border:1px solid white;border-radius:10px;padding:3px 7px;} QPushButton:hover{background:#493063;}")
+            button.setStyleSheet("QPushButton{font:bold 12px 'Yu Gothic UI';color:white;background:#b64b0d;"
+                "border:1px solid white;border-radius:10px;padding:3px 7px;} QPushButton:hover{background:#8c3708;}")
+        self.parallel=Q.QPushButton(editor.main)
+        self.parallel.setAutoDefault(False)
+        self.parallel.setCursor(C.Qt.PointingHandCursor)
+        self.parallel.setStyleSheet("QPushButton{background:#f3f8ff;color:#125491;border:1px solid #2975bd;"
+            "border-radius:9px;font:bold 12px 'Yu Gothic UI';} QPushButton:hover{background:#d1e9ff;}")
+        self.parallel.clicked.connect(self.select_parallel)
+        self.parallel.hide()
+        self.live_style=editor.live.styleSheet()
         self.hover=None
         self.cache=None
         self.feature=None
         self.dragging=False
         self.active=False
+        self.pending_amount=None
+        self.frame=C.QTimer(editor.panel)
+        self.frame.setSingleShot(True)
+        self.frame.timeout.connect(self.flush_preview)
         self.linger=C.QTimer(editor.panel)
         self.linger.setSingleShot(True)
         self.linger.timeout.connect(self.hide_hover)
@@ -311,7 +368,7 @@ class Direct:
 
     def show_hover(self):
         e=self.editor
-        if not e.area or e.dragging or e.obj or Q.QApplication.activeModalWidget() or Gui.Selection.getSelection():
+        if e.controls.focused or not e.area or e.dragging or e.obj or Q.QApplication.activeModalWidget() or Gui.Selection.getSelection():
             return
         doc,name,sub=self.pending
         if not App.ActiveDocument or doc!=App.ActiveDocument.Name:
@@ -328,11 +385,28 @@ class Direct:
             self.hover=None
             self.editor.layout()
 
+    def select_parallel(self):
+        e=self.editor
+        f=self.feature
+        if not f or e.dragging or not e.current() or e.obj!=f.obj:
+            return
+        if tuple(e.panel.selection()[0].SubElementNames)!=f.names or not f.obj.Shape.isSame(f.shape):
+            e.panel.refresh()
+            return
+        for key in f.parallel:
+            if key not in f.names:
+                Gui.Selection.addSelection(f.obj,key)
+        e.panel.refresh()
+
     def hide(self):
+        self.parallel.hide()
         for b in self.buttons:
             b.hide()
 
     def close(self):
+        self.frame.stop()
+        self.parallel.hide()
+        self.parallel.deleteLater()
         self.hover_timer.stop()
         self.linger.stop()
         Gui.Selection.removeObserver(self)
@@ -352,8 +426,9 @@ class Direct:
             self.hide()
             return
         names=e.signature[2] if e.signature else ()
-        if e.obj is not None and len(names)==1 and names[0].startswith(("Face","Edge")):
-            obj,name=e.obj,names[0]
+        if e.obj is not None and names and (all(n.startswith("Edge") for n in names)
+                or (len(names)==1 and names[0].startswith("Face"))):
+            obj,name=e.obj,names
         elif self.hover and e.obj is None:
             obj,name=self.hover
         else:
@@ -361,13 +436,14 @@ class Direct:
             self.hide()
             return
         try:
-            if not obj.Visibility or obj.Document!=App.ActiveDocument:
+            if getattr(obj,"PrintCADOriginal",None) or not obj.Visibility or obj.Document!=App.ActiveDocument:
                 self.hover=None
                 self.hide()
                 return
             key=(obj,name,obj.Shape.hashCode())
             if self.cache!=key:
                 self.feature=Feature(obj,name)
+                self.feature.parallel=() if self.hover else parallel_edges(self.feature)
                 self.cache=key
             f=self.feature
             p=offset+self.project(e.view,e.area,f.anchor)
@@ -375,27 +451,32 @@ class Direct:
             self.hover=self.cache=self.feature=None
             self.hide()
             return
-        for i,b in enumerate(self.buttons):
-            if i>=len(f.actions):
+        actions=f.actions[:]
+        if len(getattr(f,"parallel",()))>1:
+            actions.append(("parallel",f"平行な{len(f.parallel)}辺を選択","長さが同じ平行な辺を追加選択。Ctrl＋クリックで個別に解除できます。"))
+        for i,b in enumerate(self.buttons+[self.parallel]):
+            if i>=len(actions) or (self.hover and i and f.kind=="round"):
                 b.hide()
                 continue
-            b.action,title,hint=f.actions[i]
-            b.setText(title)
+            b.action,title,hint=actions[i]
+            edge=b.action in ("round","chamfer")
+            if b is not self.parallel:
+                b.setCursor(C.Qt.SizeHorCursor if edge or b.action=="diameter" else C.Qt.SizeAllCursor)
+            b.setText(("↔  " if edge else "")+title)
             b.setToolTip(hint)
-            b.setFixedSize(b.fontMetrics().horizontalAdvance(title)+20,26)
+            pad=4*(e.prefs.GetInt("GripSize",1)-1)
+            b.setFixedSize(b.fontMetrics().horizontalAdvance(b.text())+20+pad,26+pad)
             rect=C.QRect(C.QPoint(),b.size())
             rect.moveCenter(p)
+            if edge or b is self.parallel:
+                rect.moveLeft(p.x()+16 if p.x()+140<=screen.right() else p.x()-rect.width()-16)
+                rect.translate(0,i*30-15 if not self.hover and len(f.actions)==2 else 0)
             rect.moveLeft(max(screen.left(),min(rect.left(),screen.right()-rect.width())))
             rect.moveTop(max(screen.top(),min(rect.top(),screen.bottom()-rect.height())))
-            orig=rect.top()
-            for dy in (0,-30,30,-60,60,-90,90,-120,120):
-                rect.moveTop(orig+dy)
-                if screen.contains(rect) and not any(rect.intersects(other) for other in occupied):
-                    break
-            else:
+            from printcad_interaction import place
+            if not place(rect,screen,occupied):
                 b.hide()
                 continue
-            occupied.append(rect)
             b.setGeometry(rect)
             b.show()
             b.raise_()
@@ -404,20 +485,32 @@ class Direct:
         e=self.editor
         if not self.feature or e.dragging:
             return
-        obj,name=self.feature.obj,self.feature.name
+        obj,names=self.feature.obj,self.feature.names
         if self.hover:
             self.hover=None
-            Gui.Selection.addSelection(obj,name)
+            Gui.Selection.addSelection(obj,names[0])
             e.panel.refresh()
-        if not e.current() or e.obj!=obj or e.obj.Document.HasPendingTransaction or e.signature[2]!=(name,):
+        if not e.current() or e.obj!=obj or e.obj.Document.HasPendingTransaction or e.signature[2]!=names:
             return
-        self.feature=Feature(obj,name)
+        # Verify the live selection too: selection events can arrive before the layout timer.
+        if tuple(e.panel.selection()[0].SubElementNames)!=names:
+            return
+        self.feature=Feature(obj,names)
         f=self.feature
+        if button.action not in [a[0] for a in f.actions]:
+            return
+        self.pending_amount=None
+        self.frame.stop()
+        self.displacement=0.
+        self.last_x=pos.x()
+        self.edge_step=None
         e.doc=obj.Document
+        e.controls.remember()
         self.dragging=True
         self.active=self.valid=False
         self.amount=None
         e.dragging=button
+        e.layout()
         e.update_keys()
         button.origin=pos
         button.setFocus()
@@ -440,7 +533,7 @@ class Direct:
         e=self.editor
         button=e.dragging
         diff=pos-button.origin
-        if not self.active and diff.manhattanLength()<3:
+        if not self.active and (abs(diff.x()) if button.action in ("round","chamfer") else diff.manhattanLength())<3:
             return
         dx,dy=self.direction
         fine=bool(mods & C.Qt.ShiftModifier)
@@ -460,13 +553,34 @@ class Direct:
         elif button.action=="face" and self.feature.mode and step>.001:
             length=self.feature.mode[2]
             amount=max(.01,snap(length+amount))-length
-        elif button.action=="round":
-            amount=max(.01,snap(self.feature.initial+amount))
+        elif button.action in ("round","chamfer"):
+            # Integrate pointer deltas so pressing Shift never rescales the whole drag.
+            self.displacement+=(pos.x()-self.last_x)*k
+            self.last_x=pos.x()
+            if step>.001 and not e.snap_interval:
+                step=min(step,.1)
+            self.edge_step=step
+            amount=(self.feature.initial+self.displacement/self.scale if self.feature.initial
+                    else abs(self.displacement)/max(20.,self.scale))
+            amount=max(.01,snap(amount))
         elif button.action=="diameter":
             amount=max(.01,snap(self.feature.r*2+amount))
         else:
             amount=snap(amount)
-        self.preview(amount)
+        if button.action in ("round","chamfer") or self.feature.shape.countElement("Face")>250:
+            self.pending_amount=amount
+            if not self.frame.isActive():
+                self.flush_preview()
+        else:
+            self.preview(amount)
+
+    def flush_preview(self):
+        amount=self.pending_amount
+        self.pending_amount=None
+        if self.dragging and amount is not None and amount!=self.amount:
+            self.preview(amount)
+            if self.dragging:
+                self.frame.start(45)
 
     def preview(self,amount):
         e=self.editor
@@ -476,10 +590,13 @@ class Direct:
                 return
             e.doc.openTransaction("直接編集")
             self.active=True
+            e.controls.tools.hide()
+            e.controls.ghost(self.feature.shape)
             e.panel.timer.stop()
             e.panel.selectionTimer.stop()
             e.panel.highlighting.clear()
             e.panel.measurements.update(None,None)
+            self.parallel.hide()
             for grip in e.grips+self.buttons:
                 if grip!=e.dragging:
                     grip.hide()
@@ -487,27 +604,57 @@ class Direct:
         self.valid=False
         try:
             self.feature.apply(e.dragging.action,amount)
+            if e.dragging.action=="face":
+                f=self.feature
+                e.controls.ghost(f.sub.extrude(f.vector*amount),(.08,.86,.4) if amount>0 else (1.,.38,.08))
             self.valid=True
-            text=self.feature.describe(e.dragging.action,amount)+self.feature.notice+"   ·   "+e.snap_note(e.last_drag[1] if e.last_drag else C.Qt.NoModifier)
+            note=e.snap_note(e.last_drag[1] if e.last_drag else C.Qt.NoModifier)
+            if self.edge_step and self.edge_step>.001:
+                note=f"スナップ {self.edge_step:g} mm"
+            text=self.feature.describe(e.dragging.action,amount)+self.feature.notice+"   ·   "+note
         except Exception as exc:
             text="変更できません　"+str(exc)[:53]
+        if e.dragging.action in ("round","chamfer") and self.feature.result!=self.feature.obj:
+            self.feature.result.Visibility=self.valid
+            self.feature.obj.Visibility=not self.valid
+        e.live.setStyleSheet(self.live_style if self.valid else self.live_style+"background:#a82227;")
         e.live.setText(text)
         e.live.adjustSize()
-        e.live.move(e.bar.x(),e.bar.geometry().bottom()+6)
+        if e.dragging.action in ("round","chamfer"):
+            origin=e.area.mapTo(e.main,C.QPoint())
+            anchor=e.dragging.geometry()
+            x=max(origin.x(),min(anchor.left(),origin.x()+e.area.width()-e.live.width()))
+            y=anchor.bottom()+8
+            if y+e.live.height()>origin.y()+e.area.height():
+                y=anchor.top()-8-e.live.height()
+            e.live.move(x,y)
+        else:
+            e.live.move(e.bar.x(),e.bar.geometry().bottom()+6)
         e.live.show()
         e.live.raise_()
 
     def finish(self,commit):
         if not self.dragging:
             return
+        if commit:
+            self.flush_preview()
+            if not self.dragging:
+                return
+        self.frame.stop()
+        self.pending_amount=None
         e=self.editor
         f=self.feature
+        e.controls.clear()
         self.dragging=False
         e.dragging.origin=None
         e.dragging=None
         e.update_keys()
         e.live.hide()
+        e.live.setStyleSheet(self.live_style)
         if not self.active:
+            self.cache=None
+            if not e.closed:
+                e.layout()
             return
         self.active=False
         self.cache=None
@@ -515,8 +662,14 @@ class Direct:
         try:
             if commit and self.valid and App.ActiveDocument==e.doc:
                 result=f.commit(self.amount)
+                if result!=f.obj and getattr(f.obj,"PrintCADFixed",False):
+                    if "PrintCADFixed" not in result.PropertiesList:
+                        result.addProperty("App::PropertyBool","PrintCADFixed","PrintCAD")
+                    result.PrintCADFixed=True
                 e.doc.commitTransaction()
-                e.message("確定しました。Ctrl+Z で戻せます。")
+                if f.kind=="round" and result.TypeId in ("Part::Fillet","Part::Chamfer"):
+                    e.controls.operation=("角丸" if result.TypeId=="Part::Fillet" else "面取り",f.actual)
+                e.message((f.notice if f.kind=="round" and f.notice else "確定しました。")+"Ctrl+Z で戻せます。")
             else:
                 if commit:
                     e.message(e.live.text())
@@ -537,7 +690,8 @@ class Direct:
                 else:
                     Gui.Selection.addSelection(result)
             elif not Gui.Selection.getSelection():
-                Gui.Selection.addSelection(f.obj,f.name)
+                for name in f.names:
+                    Gui.Selection.addSelection(f.obj,name)
             e.panel.selectionTimer.start(0)
 
     def number(self,button):
@@ -546,14 +700,16 @@ class Direct:
         if not f:
             return
         action=button.action
-        amount=self.amount if self.dragging else None
+        amount=(self.pending_amount if self.pending_amount is not None else self.amount) if self.dragging else None
         self.finish(False)
         if not e.current() or e.obj!=f.obj:
             return
         if action=="center":
             value,ok=position_dialog(e.panel,amount or (0.,0.))
         else:
-            title={"round":"角丸の半径","face":"面の移動量  （負の値で削る）","diameter":"穴の直径"}[action]
+            title={"round":"角丸の半径","chamfer":"面取りの幅","face":"面の移動量  （負の値で削る）","diameter":"穴の直径"}[action]
+            if len(f.names)>1:
+                title+=f"（{len(f.names)}本共通）"
             if amount is None:
                 amount=f.r*2 if action=="diameter" else f.initial or 1.
             value,ok=Q.QInputDialog.getDouble(e.panel,"直接編集",title+"  mm",amount,

@@ -163,18 +163,20 @@ def pocket(a, face, diameter, depth, x, y):
     return combine(a,tool,True)
 
 
-def lettering(a,face,text,font,size,height,x,y):
+def lettering(a,face,text,font,size,height,x,y,string=None,angle=0):
     p = top(a,face)+V(x,y,0)
     if not os.path.isfile(font) or not text.strip() or abs(height)<0.01:
         raise ValueError("文字、フォント、0以外の高さを指定してください。")
     import Draft
     doc = a.Document
-    string = Draft.make_shapestring(text,font,size,0)
+    if string is None:
+        string = Draft.make_shapestring(text,font,size,0)
     doc.recompute()
     if string.Shape.isNull() or not string.Shape.Faces:
         raise ValueError("この文字を描画できません。")
     b = string.Shape.BoundBox
-    string.Placement = App.Placement(p-V(b.Center.x,b.Center.y,b.ZMin+0.01*(1 if height>0 else -1)),App.Rotation())
+    rotation=App.Rotation(V(0,0,1),angle)
+    string.Placement = App.Placement(p-rotation.multVec(V(b.Center.x,b.Center.y,b.ZMin+0.01*(1 if height>0 else -1))),rotation)
     tool = doc.addObject("Part::Extrusion","Letters")
     tool.Base = string
     tool.DirMode = "Custom"
@@ -200,7 +202,7 @@ def pattern(a, circular, count, *values):
             rot = App.Rotation(V(0,0,1),360*i/count)
             pos = App.Placement(pivot-rot.multVec(pivot),rot).multiply(a.Placement)
         else:
-            pos = a.Placement
+            pos = App.Placement(a.Placement)
             pos.Base = pos.Base+V(*values)*i
         obj = a.Document.copyObject(a,True)
         obj.Placement = pos

@@ -36,6 +36,8 @@ def infer(aids,raw,p,locked):
                 best=(score,t,name,x,y)
     for center,r,e in aids.circles[:100]:
         offer(center,"中心",center,center,0)
+        if aids.ui.tool=="円" and a is not None and abs(raw-a)>1e-7:
+            offer(a+(raw-a)*r/abs(raw-a),"同じ半径",center,center+r,0)
         if a is not None and abs(a-center)>r:
             d=a-center
             for side in (-1,1):
@@ -81,6 +83,50 @@ def infer(aids,raw,p,locked):
         aids.note="縦横一致" if len(aids.axes)==2 else ("垂直" if aids.axes[0][0]==0 else "水平")
     return p
 
+def guide_edit(cv,raw):
+    from printcad_guides import intersections
+    ui=cv.ui
+    if ui.tool=="領域追加":
+        face=cv.locate_region(raw)
+        if face is None:
+            raise ValueError("補助線で閉じた領域をクリックしてください。")
+        shape=face
+    else:
+        hits=[]
+        for i,(a,b) in enumerate(cv.segments):
+            if abs(b-a)<1e-7:
+                continue
+            t=max(0,min(1,((raw-a)/(b-a)).real))
+            hits.append((abs(raw-a-t*(b-a)),i,t))
+        if not hits or min(hits)[0]*cv.scale>10:
+            raise ValueError("紫の補助線をクリックしてください。")
+        _,i,t=min(hits)
+        a,b=cv.segments[i]
+        if ui.tool=="トリム":
+            cuts={0.,1.}
+            for other in cv.segments:
+                for z in intersections((a,b),other):
+                    cuts.add(round(((z-a)/(b-a)).real,10))
+            cuts=sorted(cuts)
+            lo,hi=next((x,y) for x,y in zip(cuts,cuts[1:]) if x<=t<=y)
+            ui.remember()
+            cv.segments[i:i+1]=[(a+x*(b-a),a+y*(b-a)) for x,y in ((0,lo),(hi,1)) if (y-x)*abs(b-a)>1e-6]
+            cv.guide()
+            ui.message("補助線を交点まで削除しました。Ctrl+Z で戻せます。")
+            return
+        source=ui.current().shape
+        if source is None:
+            raise ValueError("コピーする図形を描いてください。")
+        if cv.mirror_index is not None:
+            source=ui.current().items()[cv.mirror_index][0]
+        shape=source.mirror(M.vec(a),M.vec((b-a)*1j))
+    layer=ui.current()
+    result=M.combine(layer.shape,shape,False)
+    if layer.shape and result.Area<=layer.shape.Area+1e-7:
+        raise ValueError("元の図形と完全に重なります。")
+    ui.paint(result,layer.items()+((shape,False),))
+    ui.select("補助線" if ui.tool=="領域追加" else "範囲")
+
 def dimension(cv,first=""):
     ui=cv.ui
     tool=ui.tool
@@ -123,6 +169,11 @@ def dimension(cv,first=""):
     fields[0].setFocus()
     cv.start=None
     cv.releaseMouse()
+    dlg.adjustSize()
+    anchor=G.QCursor.pos()
+    screen=(G.QGuiApplication.screenAt(anchor) or cv.screen()).availableGeometry()
+    x=anchor.x()+18 if anchor.x()+dlg.width()+32<screen.right() else anchor.x()-dlg.width()-18
+    dlg.move(max(screen.left()+8,x),max(screen.top()+36,min(anchor.y()+16,screen.bottom()-dlg.height()-14)))
     accepted=dlg.exec() if hasattr(dlg,"exec") else dlg.exec_()
     dlg.deleteLater()
     if not accepted:
@@ -225,7 +276,8 @@ def adjust(ui,mode):
     duplicate=Q.QCheckBox("元の図形を残して複製")
     if offset:
         form.addRow(duplicate)
-    box=Q.QDoubleSpinBox()
+    from printcad_design import ScrubSpin
+    box=ScrubSpin()
     box.setRange(.01,1000)
     box.setSingleStep(.1)
     box.setValue(1)

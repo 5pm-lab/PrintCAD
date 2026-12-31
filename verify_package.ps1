@@ -21,8 +21,8 @@ function Invoke-PrintCADCheck {
 }
 try {
     $failures=[System.Collections.Generic.List[string]]::new()
-    $zip='PrintCAD-v1.0.0-rc.21-MIT.zip'
-    $expected=(Get-Content -Raw 'PrintCAD-v1.0.0-rc.21-MIT.sha256').Split(' ')[0]
+    $zip='PrintCAD-v1.0.0-rc.27-MIT.zip'
+    $expected=(Get-Content -Raw 'PrintCAD-v1.0.0-rc.27-MIT.sha256').Split(' ')[0]
     if ((Get-FileHash -LiteralPath $zip).Hash -ne $expected) { throw 'ZIP hash mismatch' }
     $run=[guid]::NewGuid().ToString('N')
     $env:FREECAD_USER_HOME=Join-Path $env:TEMP "PrintCAD-092-dist-$run"
@@ -38,6 +38,10 @@ try {
         Write-Output "UI and guides PASS"
         return
     }
+    Invoke-PrintCADCheck -Script 'check_letter_preview.py'
+    Invoke-PrintCADCheck -Script 'check_case_storage.py'
+    Invoke-PrintCADCheck -Script 'check_stack.py'
+    Invoke-PrintCADCheck -Script 'check_stack_ui.py'
     Invoke-PrintCADCheck -Script 'check_drafts.py'
     Invoke-PrintCADCheck -Script 'check_lesson.py'
     Invoke-PrintCADCheck -Script 'check_round_box.py'
@@ -66,6 +70,9 @@ try {
     Invoke-PrintCADCheck -Script 'check_assist.py'
     Invoke-PrintCADCheck -Script 'check_paint_extra.py'
     Invoke-PrintCADCheck -Script 'check_direct.py'
+    Invoke-PrintCADCheck -Script 'check_image_studio.py'
+    Invoke-PrintCADCheck -Script 'check_placement.py'
+    Invoke-PrintCADCheck -Script 'check_slide_drag.py'
     Invoke-PrintCADCheck -Script 'check_machining.py'
     Invoke-PrintCADCheck -Script 'check_shortcuts.py'
     Invoke-PrintCADCheck -Script 'check_board.py'

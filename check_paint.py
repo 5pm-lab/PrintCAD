@@ -18,7 +18,7 @@ def exercise(mode):
             cv=ed.canvas
             wait_ms(240)
             buttons=list(ed.buttons.values())
-            assert all(l.geometry().right()<r.geometry().left() for l,r in zip(buttons,buttons[1:]))
+            assert all(l.geometry().bottom()<r.geometry().top() and l.x()==r.x() for l,r in zip(buttons,buttons[1:]))
             def drag(tool,a,b,right=False):
                 ed.buttons[tool].click()
                 def pt(z):

@@ -91,7 +91,8 @@ class Settings(Q.QDialog):
                                 ("中心 X",aids.picture_center.real,-10000,10000),
                                 ("中心 Y",aids.picture_center.imag,-10000,10000),
                                 ("不透明度",aids.opacity*100,5,100)):
-            f=Q.QDoubleSpinBox()
+            from printcad_design import ScrubSpin
+            f=ScrubSpin()
             f.setDecimals(0 if key=="不透明度" else 2)
             f.setRange(lo,hi)
             f.setSuffix(" %" if key=="不透明度" else " mm")

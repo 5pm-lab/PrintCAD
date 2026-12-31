@@ -11,6 +11,8 @@ G.updateGui()
 a,b=case_pair(d,80,55,25,2,.25)
 d.recompute()
 d.CreatedBy="PrintCAD"
+d.License="MIT License"
+d.LicenseURL="https://opensource.org/license/mit/"
 d.LastModifiedBy="PrintCAD"
 G.activeDocument().activeView().viewAxonometric()
 G.activeDocument().activeView().fitAll()

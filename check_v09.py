@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as temp:
         if dlg is None:
             U.C.QTimer.singleShot(100,confirm_image)
             return
+        dlg.open_image()
         dlg.accept()
     with patch.object(q.QFileDialog,"getOpenFileName",return_value=(path,"")):
         U.C.QTimer.singleShot(100,confirm_image)
@@ -105,6 +106,7 @@ with tempfile.TemporaryDirectory() as temp:
     print("image PASS",flush=True)
     d.saveCopy(os.path.join(temp,"test.FCStd"))
     assert os.path.isfile(os.path.join(temp,"test.FCStd"))
+U.C.QTimer.singleShot(100,lambda:q.QApplication.activeModalWidget().accept())
 case=run("ケースと蓋")
 select(case)
 p.refresh()

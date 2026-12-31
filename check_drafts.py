@@ -10,6 +10,12 @@ try:
     click(5+0j)
     ed.draft.save()
     assert R.drafts()[0]==ed.draft.path and len(R.drafts())<=8
+    assert ed.draft.path not in R.interrupted()
+    ed.draft.lock.unlock()
+    assert ed.draft.path in R.interrupted()
+    assert ed.draft.lock.tryLock(0)
+    wait_ms(160)
+    ed.grab().save(str(folder/"sketch-stage.png"))
     blob=ed.draft.path.read_text("utf8")
     snapshot=json.loads(blob)
     ed2=P.Editor(w,R.decode(snapshot))
@@ -30,5 +36,13 @@ try:
     print("draft layer / unfinished arc / atomic write / disabled PASS",flush=True)
 except BaseException:
     traceback.print_exc()
-    os._exit(1)
-os._exit(0)
+    raise
+ed.draft.close()
+ed2.draft.close()
+ed2.close()
+ed.close()
+G.activateWorkbench("PartWorkbench")
+pump()
+A.closeDocument(d.Name)
+w.close()
+wait_ms(400)

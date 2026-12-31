@@ -19,6 +19,37 @@ assert ed.current().shape is None and ed.current().revolve
 ed.flat_btn.click()
 assert ed.kind.currentIndex()==0 and ed.flat_btn.isChecked()
 print("view mode / example PASS")
+ed.turn_btn.click()
+ed.turn_mode.setCurrentIndex(1)
+ed.example.click()
+ed.bore.setValue(8)
+ed.render()
+assert abs(ed.result.Volume-(6*100*math.tan(math.pi/6)-16*math.pi)*20)<.0001
+ed.result.check(True)
+wait_ms(160)
+ed.grab().save(str(folder/"hex.png"))
+assert ed.basis_group.checkedId()==0 and all(not b.icon().isNull() for b in ed.basis_group.buttons())
+assert "辺から辺 20.00" in ed.info.text() and "角から角 23.09" in ed.info.text()
+ed.basis_group.button(1).click()
+assert "辺から辺 17.32" in ed.info.text() and "角から角 20.00" in ed.info.text()
+ed.sides.setValue(8)
+ed.start_angle.setValue(30)
+ed.sweep.setValue(180)
+ed.render()
+assert abs(ed.result.Volume-(400*math.sin(math.pi/4)-16*math.pi)*10)<.001
+saved=M.Project([])
+saved.read_data(ed.project.data())
+assert saved.layers[0].start_angle==30 and not saved.layers[0].across_flats
+assert abs(M.build(None,saved.layers).Volume-ed.result.Volume)<.0001
+ed.restore(False)
+assert ed.sweep.value()==360
+ed.reject()
+ed=P.Editor(w,M.Project([]))
+ed.resize(1030,680)
+ed.show()
+wait_ms(200)
+cv=ed.canvas
+print("polygon, bore, partial sweep, undo, reload PASS")
 ed.buttons["輪郭"].click()
 for z in [0j,10+0j,10+8j,9+10j]:
     click(z)

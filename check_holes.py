@@ -5,7 +5,8 @@ import FreeCAD as A,FreeCADGui as G
 assert "PrintCAD-" in A.getUserAppDataDir()
 faulthandler.enable()
 faulthandler.dump_traceback_later(120,exit=True)
-G.showMainWindow()
+if hasattr(G,"showMainWindow"):
+    G.showMainWindow()
 w=G.getMainWindow()
 w.setWindowOpacity(0)
 w.showNormal()

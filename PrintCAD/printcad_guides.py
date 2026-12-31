@@ -120,10 +120,32 @@ class Guides:
         self.snap.toggled.connect(self.clear_hit)
         row.addWidget(self.snap)
         self.mode=Q.QComboBox()
-        self.mode.addItems(["補助作図なし","直線を描く","四角形を描く","外周から内側","円・円弧","格子"])
+        self.mode.addItems(["補助作図なし","直線を描く","四角形を描く","外周から内側","円・円弧","格子","点をクリックして配置"])
         self.mode.setAccessibleName("補助作図")
-        row.addWidget(self.mode,1)
+        self.mode.setParent(h)
+        self.mode.hide()
+        row.insertWidget(0,label("穴の配置","subtitle"))
+        row.insertStretch(1)
         form.addRow(row)
+        self.choices=Q.QButtonGroup(h)
+        grid=Q.QGridLayout()
+        grid.setSpacing(3)
+        from printcad_design import icon
+        for i,(key,title,glyph) in enumerate(((0,"単独","drill"),(6,"任意点","pointer"),
+                (1,"直線","arrayline"),(4,"円周","circle"),(2,"四角","rectangle"),
+                (3,"外周","offset"),(5,"格子","grid"))):
+            b=Q.QToolButton()
+            b.setCheckable(True)
+            b.setText(title)
+            b.setToolTip(self.mode.itemText(key) if key else "穴を1つ配置")
+            b.setIcon(icon(glyph))
+            b.setToolButtonStyle(C.Qt.ToolButtonTextBesideIcon)
+            b.setSizePolicy(Q.QSizePolicy.Expanding,Q.QSizePolicy.Fixed)
+            b.setStyleSheet("QToolButton{background:#f5f9fc;border:1px solid #ccdae4;border-radius:5px;padding:5px 1px;color:#16354b} QToolButton:hover{border-color:#137366} QToolButton:checked{background:#d6f5ef;border-color:#008575;color:#00554b}")
+            self.choices.addButton(b,key)
+            b.clicked.connect(lambda _,k=key:self.mode.setCurrentIndex(k))
+            grid.addWidget(b,i//4,i%4)
+        form.addRow(grid)
         self.group=Q.QWidget()
         box=Q.QFormLayout(self.group)
         box.setContentsMargins(0,0,0,0)
@@ -133,7 +155,8 @@ class Guides:
         box.addRow(legend)
         self.rows=[]
         def number(key,value,lo,hi,suffix,modes,integer=False):
-            field=Q.QSpinBox() if integer else Q.QDoubleSpinBox()
+            from printcad_design import ScrubSpin
+            field=Q.QSpinBox() if integer else ScrubSpin()
             field.setRange(lo,hi)
             field.setValue(value)
             field.setSuffix(suffix)
@@ -148,13 +171,27 @@ class Guides:
         self.uniform=Q.QCheckBox("輪郭全体を等間隔にする")
         self.uniform.toggled.connect(self.change)
         box.addRow(self.uniform)
+        self.method=Q.QComboBox()
+        self.method.addItems(["個数で指定","間隔で指定"])
+        self.method.currentIndexChanged.connect(self.switch_method)
+        box.addRow(self.method)
         self.shift=number("開始位置の移動",0,-10000,10000," mm",())
+        self.spacing=number("最大間隔",0,0,10000," mm",(3,))
+        self.angular=number("最大角度",0,0,360,"°",(4,))
         self.radius=number("配置半径",10,.01,10000," mm",(4,))
+        self.arc_details=button("角度の詳細")
+        self.arc_details.setCheckable(True)
+        self.arc_details.setAutoDefault(False)
+        self.arc_details.toggled.connect(self.change)
+        box.addRow(self.arc_details)
         self.angle=number("開始角度",0,-360,360,"°",(4,))
         self.span=number("配置範囲",360,.01,360,"°",(4,))
         self.count=number("個数 / 横",3,2,64," 個",(1,2,3,4,5),True)
-        self.pitch=number("間隔（0で自動）",0,0,10000," mm",(1,))
+        self.pitch=number("穴の間隔",0,0,10000," mm",(1,))
         self.vertical=number("縦の個数",2,2,24," 個",(2,5) if self.circle else (2,3,5),True)
+        self.previous_pitch={}
+        for field in (self.spacing,self.angular,self.pitch):
+            field.setSpecialValueText("自動")
         self.hint=label("")
         self.hint.setWordWrap(True)
         box.addRow(self.hint)
@@ -173,12 +210,24 @@ class Guides:
         self.hit=None
         self.h.surface.update()
 
+    def switch_method(self,index):
+        field={1:self.pitch,3:self.spacing,4:self.angular}.get(self.mode.currentIndex())
+        if field is not None:
+            if not index and field.value():
+                self.previous_pitch[field]=field.value()
+            field.setValue(self.previous_pitch.get(field,45 if field is self.angular else 10) if index else 0)
+
     def restart(self,*args):
         self.start=self.end=self.hover=None
-        self.batch.setChecked(False)
         m=self.mode.currentIndex()
+        self.choices.button(m).setChecked(True)
+        self.manual=[]
+        self.batch.blockSignals(True)
+        self.batch.setChecked(m==6)
+        self.batch.blockSignals(False)
+        self.batch.setVisible(m!=6)
         self.group.setVisible(bool(m))
-        self.redraw.setVisible(m in (1,2,4))
+        self.redraw.setVisible(m in (1,2,4,6))
         for name,field,modes in self.rows:
             name.setVisible(m in modes)
             field.setVisible(m in modes)
@@ -203,11 +252,19 @@ class Guides:
                     marks.append((self.local(e.Curve.Center),"円弧の中心"))
             self.cached=margin,wire,path,marks
         _,wire,path,marks=self.cached
+        n=self.station_count(wire.Length,n)
         self.points=[self.local(p) for p in stations(wire,n,self.shift.value())]
         self.wire=wire
         self.path=path
         self.targets.extend(marks)
-        self.message=f"輪郭に沿って {wire.Length/n:.2f} mm 間隔"
+        self.message=f"外周に {n}個・{wire.Length/n:.2f} mm 間隔"
+
+    def station_count(self,length,n):
+        pitch=self.spacing.value()
+        count=max(2,math.ceil(length/pitch-1e-9)) if pitch else n
+        if count>64:
+            raise OverflowError()
+        return count
 
     def change(self,*args):
         self.clear_hit()
@@ -219,6 +276,13 @@ class Guides:
         m=self.mode.currentIndex()
         self.wire=None
         self.uniform.setVisible(m==3 and bool(self.rect))
+        self.arc_details.setVisible(m==4)
+        self.arc_details.setText(("▾ " if self.arc_details.isChecked() else "▸ ")+
+                                 f"開始 {self.angle.value():g}°　範囲 {self.span.value():g}°")
+        for name,field,_ in self.rows:
+            if field is self.angle or field is self.span:
+                name.setVisible(m==4 and self.arc_details.isChecked())
+                field.setVisible(m==4 and self.arc_details.isChecked())
         follow=m==3 and not self.circle and (not self.rect or self.uniform.isChecked())
         for name,field,modes in self.rows:
             if field is self.shift or field is self.vertical:
@@ -227,8 +291,29 @@ class Guides:
                 field.setVisible(show)
             if field is self.count:
                 name.setText("穴の個数" if follow or m in (1,4) or (m==3 and self.circle) else "横の個数")
+        by_length=m==3 and (follow or self.circle is not None)
+        active={1:self.pitch,4:self.angular}.get(m,self.spacing if by_length else None)
+        self.method.setVisible(active is not None)
+        self.method.blockSignals(True)
+        self.method.setItemText(0,"個数で指定" if m!=1 else "始点と終点を等分")
+        self.method.setItemText(1,"角度で指定" if m==4 else "個数と間隔で指定" if m==1 else "間隔で指定")
+        self.method.setCurrentIndex(int(bool(active and active.value())))
+        self.method.blockSignals(False)
+        for name,field,modes in self.rows:
+            if field in (self.spacing,self.angular,self.pitch):
+                show=field is active and bool(field.value())
+            elif field is self.count:
+                show=m in modes and not (active and active.value() and m!=1)
+            else:
+                continue
+            name.setVisible(show)
+            field.setVisible(show)
+        self.count.setEnabled(not ((by_length and self.spacing.value()) or (m==4 and self.angular.value())))
         n,k=self.count.value(),self.vertical.value()
-        if m in (1,2) and self.end is None:
+        if m==6:
+            self.points=self.manual[:]
+            self.message=f"{len(self.points)} / 64 点　クリックで追加・同じ点で解除"
+        elif m in (1,2) and self.end is None:
             self.message="面の始点をクリック" if self.start is None else "終点をクリックしてください"
         elif m==1:
             self.segments=[(self.start,self.end)]
@@ -242,6 +327,8 @@ class Guides:
         elif follow:
             try:
                 self.contour(n)
+            except OverflowError:
+                self.message="64個を超えます。最大間隔を広げてください。"
             except Exception:
                 self.message="輪郭を1本にできません。余白を小さくするか、別の作図方法を選んでください。"
         elif m==3 and self.circle:
@@ -250,9 +337,13 @@ class Guides:
             if r<=0:
                 self.message="余白を小さくしてください"
             else:
+                try:
+                    n=self.station_count(math.tau*r,n)
+                except OverflowError:
+                    n=0
                 self.points=[center+cmath.rect(r,math.tau*i/n) for i in range(n)]
                 self.path=[center+cmath.rect(r,math.tau*i/128) for i in range(129)]
-                self.message=f"角度間隔 {360/n:.2f}°"
+                self.message=f"角度間隔 {360/n:.2f}° · 弧長 {math.tau*r/n:.2f} mm" if n else "64個を超えます。間隔を広げてください。"
         elif m in (2,3,5):
             if m==2:
                 a,c=self.start,self.end
@@ -283,12 +374,16 @@ class Guides:
             center=self.mid if self.start is None else self.start
             self.targets.append((center,"円の中心"))
             span=self.span.value()
+            if self.angular.value():
+                n=max(2,math.ceil(span/self.angular.value()-1e-9)+int(span<360))
             step=span/(n if span==360 else n-1)
             def at(deg):
                 return center+cmath.rect(self.radius.value(),math.radians(self.angle.value()+deg))
-            self.points=[at(step*i) for i in range(n)]
+            self.points=[at(step*i) for i in range(n)] if n<=64 else []
             self.path=[at(span*i/128) for i in range(129)]
-            self.message=f"角度間隔 {step:.2f}°"+(" · クリックで中心指定" if self.start is None else "")
+            self.message=f"{n}個・{step:.2f}°間隔"+(" · クリックで中心指定" if self.start is None else " · 描き直すで中心変更")
+            if n>64:
+                self.message="64個を超えます。最大角度を広げてください。"
         for a,b in self.segments:
             self.targets.extend([(a,"端点"),(b,"端点"),((a+b)/2,"中点")])
             for edge in self.edges:
@@ -398,6 +493,17 @@ class Guides:
 
     def click(self,p):
         m=self.mode.currentIndex()
+        if m==6:
+            q=self.pick(p)
+            pixel=self.h.surface.screen(self.world(p))
+            near=next((i for i,t in enumerate(self.manual)
+                       if abs(q-t)<1e-6 or (self.h.surface.screen(self.world(t))-pixel).manhattanLength()<8),None)
+            if near is not None:
+                self.manual.pop(near)
+            elif len(self.manual)<64:
+                self.manual.append(q)
+            self.change()
+            return True
         if m in (1,2) and self.end is None:
             q=self.pick(p)
             if self.start is None:
@@ -406,7 +512,7 @@ class Guides:
                 self.end=q
             self.change()
             return True
-        if m==4 and self.start is None and not self.batch.isChecked():
+        if m==4 and self.start is None:
             self.start=self.pick(p)
             self.change()
             return True
@@ -430,8 +536,10 @@ class Guides:
                 painter.drawPolyline(path)
         painter.setPen(G.QPen(ink,1.6))
         painter.setBrush(G.QColor("white"))
-        for q in self.points:
+        for i,q in enumerate(self.points,1):
             p=project(q)
+            if self.mode.currentIndex()==6:
+                painter.drawText(p.x()+6,p.y()-5,str(i))
             painter.drawRect(p.x()-3,p.y()-3,6,6)
         if self.hit:
             q,name=self.hit

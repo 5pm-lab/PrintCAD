@@ -37,21 +37,21 @@ def simplify(path,tol):
 
 def load(path,resolution):
     from PIL import Image,ImageOps
-    with Image.open(path) as source:
-        if source.width*source.height>40000000:
-            raise ValueError("画像を4000万画素以下に縮小してください。")
-        image=ImageOps.exif_transpose(source).convert("RGBA")
+    if isinstance(path,Image.Image):
+        image=path.convert("RGBA")
+    else:
+        with Image.open(path) as source:
+            if source.width*source.height>40000000:
+                raise ValueError("画像を4000万画素以下に縮小してください。")
+            image=ImageOps.exif_transpose(source).convert("RGBA")
     image.thumbnail((resolution,resolution))
     bg=Image.new("RGBA",image.size,"white")
     bg.alpha_composite(image)
     return bg.convert("L")
 
 
-def trace(path,width,threshold=128,invert=False,tol=1,minimum=10):
+def trace_pixels(mask,tol,minimum):
     import numpy as np
-    mask=np.asarray(load(path,512))<threshold
-    if invert:
-        mask=~mask
     if not mask.any() or mask.all():
         raise ValueError("輪郭がありません。しきい値と白黒の反転を確認してください。")
     edges=defaultdict(list)
@@ -84,6 +84,13 @@ def trace(path,width,threshold=128,invert=False,tol=1,minimum=10):
             simple=simplify(loop,tol)
             if len(simple)>=3:
                 loops.append(simple)
+    return loops
+
+
+def trace(path,width,threshold=128,invert=False,tol=1,minimum=10):
+    import numpy as np
+    mask=np.asarray(load(path,512))<threshold
+    loops=trace_pixels(~mask if invert else mask,tol,minimum)
     points=[p for loop in loops for p in loop]
     if not points or len(points)>600:
         raise ValueError("輪郭が空か600辺を超えます。簡略化・最小面積を調整してください。")
@@ -157,58 +164,6 @@ def relief(doc,path,width,base,depth,invert=False):
     return obj
 
 
-def dialog(parent,doc,photo):
-    try:
-        from PySide6 import QtWidgets as Q,QtGui,QtCore as C
-    except ImportError:
-        from PySide2 import QtWidgets as Q,QtGui,QtCore as C
-    path=Q.QFileDialog.getOpenFileName(parent,"画像を選択","","Images (*.png *.jpg *.jpeg *.bmp *.webp)")[0]
-    if not path:
-        raise InterruptedError()
-    dlg=Q.QDialog(parent)
-    dlg.setWindowTitle("写真の浮き彫り" if photo else "輪郭 → スケッチ → 押し出し")
-    layout=Q.QFormLayout(dlg)
-    preview=Q.QLabel()
-    preview.setAlignment(C.Qt.AlignCenter)
-    preview.setMinimumSize(320,180)
-    layout.addRow(preview)
-    invert=Q.QCheckBox("白と黒を反転")
-    layout.addRow(invert)
-    def field(label,value,low,high):
-        box=Q.QDoubleSpinBox()
-        box.setRange(low,high)
-        box.setValue(value)
-        layout.addRow(label,box)
-        return box
-    width=field("完成幅 mm",70,1,500)
-    height=field("凹凸の差 mm" if photo else "厚さ mm",2,.1,100)
-    if photo:
-        base=field("土台 mm",1,.1,100)
-        layout.addRow(Q.QLabel("黒いほど高くなります。長辺は最大64画素。"))
-    else:
-        threshold=field("黒と判定する明るさ未満",128,1,255)
-        tol=field("簡略化 px",1,0,10)
-        minimum=field("最小面積 px²",10,1,10000)
-        layout.addRow(Q.QLabel("黒い部分を立体化。透明部分は白として扱います。"))
-    im=load(path,64 if photo else 512)
-    def redraw(*args):
-        source=im.point(lambda v:v if photo else (0 if v<threshold.value() else 255))
-        if invert.isChecked():
-            source=source.point(lambda v:255-v)
-        buf=source.tobytes()
-        pix=QtGui.QImage(buf,source.width,source.height,source.width,QtGui.QImage.Format_Grayscale8)
-        preview.setPixmap(QtGui.QPixmap.fromImage(pix).scaled(340,240,C.Qt.KeepAspectRatio))
-    if not photo:
-        threshold.valueChanged.connect(redraw)
-    invert.toggled.connect(redraw)
-    redraw()
-    buttons=Q.QDialogButtonBox(Q.QDialogButtonBox.Ok|Q.QDialogButtonBox.Cancel)
-    buttons.accepted.connect(dlg.accept)
-    buttons.rejected.connect(dlg.reject)
-    layout.addRow(buttons)
-    if not dlg.exec_():
-        raise InterruptedError()
-    if photo:
-        return relief(doc,path,width.value(),base.value(),height.value(),invert.isChecked())
-    loops=trace(path,width.value(),threshold.value(),invert.isChecked(),tol.value(),minimum.value())
-    return extrude(doc,loops,height.value())
+def dialog(parent,doc,photo=False,selection=(),mode=None):
+    from printcad_image_ui import run
+    return run(parent,doc,selection,int(photo) if mode is None else mode)

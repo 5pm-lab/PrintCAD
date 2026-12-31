@@ -343,6 +343,7 @@ class Aids:
             b.setToolTip("この寸法を変更します")
             b.setStyleSheet("QPushButton{color:#00695e;background:#e6f5f2;min-height:23px;}")
             b.hide()
+            layout.setStretchFactor(b,1)
             self.dims.append(b)
 
     def set_latest(self,stroke):
@@ -352,10 +353,10 @@ class Aids:
             b.setVisible(i<len(values))
             if i<len(values):
                 key,value=values[i]
-                b.setText(f"{key} {value:.2f} mm")
+                b.setText(f"{key} {round(value,2):g} mm")
                 b.setSizePolicy(Q.QSizePolicy.Expanding,Q.QSizePolicy.Fixed)
                 b.setMaximumWidth(320)
-                b.setMinimumWidth(0)
+                b.setMinimumWidth(min(102,b.fontMetrics().horizontalAdvance(b.text())+24))
                 b.setToolTip(b.text()+" を変更")
 
     def edit(self,i):

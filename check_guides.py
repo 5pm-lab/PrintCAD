@@ -38,12 +38,37 @@ def exercise(name,sub,mode,cancel=False):
             click(-10-4j)
             click(10+4j)
             assert len(g.points)==6
-            g.mode.setCurrentIndex(4)
+            g.choices.button(4).click()
+            assert g.angle.isHidden()
+            g.arc_details.click()
+            assert not g.angle.isHidden()
             g.count.setValue(4)
             g.span.setValue(180)
             assert abs(g.points[-1]+10)<1e-5
             g.span.setValue(360)
+            g.arc_details.click()
             assert abs(g.points[1]-10j)<1e-5
+            g.method.setCurrentIndex(1)
+            assert len(g.points)==8
+            g.batch.setChecked(True)
+            click(2+2j)
+            assert abs(g.start-(2+2j))<.2
+            g.method.setCurrentIndex(0)
+            g.mode.setCurrentIndex(6)
+            click(-10+2j)
+            click(10+2j)
+            assert g.batch.isChecked() and len(g.points)==2
+            dlg.render_cut()
+            assert dlg.ok.isEnabled(),dlg.note.text()
+            click(10+2j)
+            assert len(g.points)==1
+            g.mode.setCurrentIndex(3)
+            g.uniform.setChecked(True)
+            g.spacing.setValue(19)
+            perimeter=2*(g.rect[1]+g.rect[2]-4*g.margin.value())
+            assert len(g.points)==math.ceil(perimeter/19),(g.message,g.points)
+            g.spacing.setValue(0)
+            g.uniform.setChecked(False)
             g.mode.setCurrentIndex(mode)
             g.radius.setValue(6)
             g.count.setValue(3)

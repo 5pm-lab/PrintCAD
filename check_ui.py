@@ -114,7 +114,7 @@ def snap():
         ui.C.QTimer.singleShot(200,snap)
         return
     dlg.grab().save("qa/input.png")
-    controls=dlg.findChildren(ui.Q.QDoubleSpinBox)
+    controls=[b for b in dlg.findChildren(ui.Q.QDoubleSpinBox) if b.isVisible()]
     ok=dlg.findChild(ui.Q.QDialogButtonBox).button(ui.Q.QDialogButtonBox.Ok)
     controls[3].setValue(50)
     invalid=not ok.isEnabled()

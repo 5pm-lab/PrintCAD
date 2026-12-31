@@ -78,7 +78,7 @@ def preview():
     retry=dlg.findChild(Q.QPushButton,"fitRetry")
     assert retry.isVisible()
     retry.click()
-    assert 0<size.value()<=2
+    assert 0<size.value()<999 and F.edge_fits(root.Shape,[1],size.value(),True)
     size.setValue(.6)
     dlg.findChild(Q.QCheckBox).click()
     dlg.findChild(Q.QDialogButtonBox).button(Q.QDialogButtonBox.Ok).click()

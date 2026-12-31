@@ -44,7 +44,7 @@ for _ in range(2):
 assert list(root.glob("PrintCAD-backup-*/InitGui.py"))
 print("installer + backup PASS",flush=True)
 dest=root/"Mod"/"PrintCAD"
-for asset in ("LICENSE","package.xml"):
+for asset in ("LICENSE","package.xml","THIRD_PARTY_NOTICES.md","SAFETY.md"):
     assert (dest/asset).read_bytes()==(src/"PrintCAD"/asset).read_bytes()
 assert (dest/"PrintCAD.svg").read_bytes()==(src/"PrintCAD"/"PrintCAD.svg").read_bytes()
 marker=dest/"old-build.txt"

@@ -72,8 +72,8 @@ assert Mesh.Mesh(stl).isSolid()
 choose()
 run(fit,save)
 assert abs(F.default_gap()-.35)<1e-5
-with patch.object(p,"ask",side_effect=lambda k,fields:[x[1] for x in fields]):
-    p.run("ケースと蓋")
+u.C.QTimer.singleShot(100,lambda:Q.QApplication.activeModalWidget().accept())
+p.run("ケースと蓋")
 pair=[s.Object for s in p.selection()]
 assert len(pair)==2
 params=F.case_parameters(pair)

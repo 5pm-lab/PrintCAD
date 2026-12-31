@@ -152,7 +152,7 @@ class JigPreview(Preview):
         xy+=np.array([w,h])/2
         depth=np.full((h,w),-np.inf,dtype=np.float32)
         pixels=np.full((h,w),0xffe6eef4,dtype=np.uint32)
-        for i,j,k in self.tris:
+        for index,(i,j,k) in enumerate(self.tris):
             a,b,c=pts[i],pts[j],pts[k]
             u,v=b-a,c-a
             det=u[0]*v[1]-v[0]*u[1]
@@ -173,6 +173,8 @@ class JigPreview(Preview):
             nz=-det
             light=max(0,(-.35*nx+.55*ny+.72*nz)/math.sqrt(nx*nx+ny*ny+nz*nz))
             color=G.QColor.fromRgbF(.09+.25*light,.39+.4*light,.41+.4*light)
+            if hasattr(self,"part_color"):
+                color=self.part_color(self.faces[index],light)
             if self.material_start is not None and i>=self.material_start:
                 color=G.QColor.fromRgbF(.72+.28*light,.39+.34*light,.1+.22*light)
             pixels[y0:y1,x0:x1][mask]=color.rgb()
